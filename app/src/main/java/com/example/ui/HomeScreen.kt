@@ -661,6 +661,14 @@ fun HomeScreen(
             onOpenSettings = onOpenSettings
         ) else Box(Modifier.fillMaxSize()) {
         Scaffold(
+            bottomBar = {
+                Column(Modifier.fillMaxWidth()) {
+                    // What Marginalia Companion on a computer is doing (when it is).
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) { CompanionStrip() }
+                    // While an audiobook is loaded: its player, so it can be paused and resumed from here.
+                    HomeListeningPlayer(documents = documents + recentDocuments, onOpenDocument = onOpenDocument)
+                }
+            },
             topBar = {
                 Column(
                     modifier = Modifier
@@ -1228,8 +1236,6 @@ fun HomeScreen(
                 }
             }
         }
-            // What Marginalia Companion on a computer is doing (when it is).
-            CompanionStrip(Modifier.align(Alignment.BottomCenter).padding(16.dp))
         }
     }
 

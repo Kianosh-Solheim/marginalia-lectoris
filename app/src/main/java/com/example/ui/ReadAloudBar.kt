@@ -50,7 +50,7 @@ fun ReadAloudBar(document: DocumentEntity, startHere: () -> ReadAloud.Start, onC
         if (r.isSuccess && ReadAloud.state.value.needVoice == id) start()
     }
 
-    Column(modifier.fillMaxWidth().background(Color.White).border(1.dp, Color.Black).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier.fillMaxWidth().background(Color.White).topRule().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val need = if (mine) st.needVoice else ""
         when {
             need.isNotBlank() -> {
@@ -77,13 +77,13 @@ fun ReadAloudBar(document: DocumentEntity, startHere: () -> ReadAloud.Start, onC
                 }, fontSize = 13.sp, color = RaGrey, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     InkButton("◁", onClick = { ReadAloud.step(-1) })
-                    InkButton(if (mine && st.playing) "Pause" else "Play", filled = true, onClick = {
+                    PlayPauseButton(mine && st.playing, {
                         when {
                             mine && st.playing -> ReadAloud.pause()
                             mine && ReadAloud.isRunning() && !st.ended -> ReadAloud.play(context)
                             else -> start()
                         }
-                    })
+                    }, width = 56.dp, height = 40.dp)
                     InkButton("▷", onClick = { ReadAloud.step(1) })
                     InkButton("From this page", onClick = start)
                     Spacer(Modifier.weight(1f))
