@@ -302,7 +302,9 @@ object Audiobooks {
 object AudiobookPlayer {
     data class State(
         val docId: Long = 0, val title: String = "", val playing: Boolean = false, val positionMs: Long = 0, val durationMs: Long = 0,
-        val speed: Float = 1f, val chapter: String = "", val chapterIndex: Int = -1, val sleepAt: Long = 0, val sleepAtChapterEnd: Boolean = false
+        val speed: Float = 1f, val chapter: String = "", val chapterIndex: Int = -1, val sleepAt: Long = 0, val sleepAtChapterEnd: Boolean = false,
+        /** It has played since it was loaded: what the home screen and the widget show (opening a book loads it without playing). */
+        val started: Boolean = false
     )
     val state = MutableStateFlow(State())
 
@@ -336,7 +338,7 @@ object AudiobookPlayer {
     fun detach() {
         if (parts.isEmpty()) return
         save(force = true)
-        player?.stop(); player?.clearMediaItems(); parts = emptyList(); state.value = State()
+        player?.stop(); player?.clearMediaItems(); parts = emptyList(); state.value = State(); widgets()
     }
 
     /** Loads [docId]'s audiobook at its saved place (does nothing when it is already loaded). */
@@ -364,7 +366,7 @@ object AudiobookPlayer {
 
     fun unload(docId: Long) = main.post {
         if (state.value.docId != docId) return@post
-        player?.stop(); player?.clearMediaItems(); parts = emptyList(); state.value = State()
+        player?.stop(); player?.clearMediaItems(); parts = emptyList(); state.value = State(); widgets()
     }
 
     private fun locate(globalMs: Long): Pair<Int, Long> {
@@ -425,8 +427,12 @@ object AudiobookPlayer {
         val p = player ?: return
         if (parts.isEmpty()) return
         val g = global(); val ci = chapters.indexOfLast { it.second <= g }
-        state.value = state.value.copy(playing = p.isPlaying, positionMs = g, speed = p.playbackParameters.speed, chapter = chapters.getOrNull(ci)?.first.orEmpty(), chapterIndex = ci)
+        state.value = state.value.copy(playing = p.isPlaying, positionMs = g, speed = p.playbackParameters.speed, chapter = chapters.getOrNull(ci)?.first.orEmpty(), chapterIndex = ci, started = state.value.started || p.isPlaying)
+        widgets()
     }
+
+    /** The Continue reading widget follows the player (it decides itself how often to redraw, for e-ink). */
+    private fun widgets() { app?.let { runCatching { com.example.widget.ListeningWidget.onPlayerState(it, state.value) } } }
 
     private fun save(force: Boolean) {
         val ctx = app ?: return; val s = state.value
@@ -490,6 +496,7 @@ object AudiobookSync {
         require((o.optJSONArray("sentences")?.length() ?: 0) > 0) { "The sync map is empty." }
         val f = syncFile(ctx, doc); f.parentFile?.mkdirs()
         val t = File(f.parentFile, "." + f.name + ".tmp"); t.writeText(o.toString()); t.renameTo(f)
+        com.example.widget.ListeningWidget.forgetMap(doc.id)
         Audiobooks.changes.value++
         return info(ctx, doc)
     }

@@ -1167,6 +1167,31 @@ fun ReaderScreen(
                 }
             },
             bottomBar = {
+                // The listening players sit here, above the status line, so the text ends above them and is never covered.
+                Column(Modifier.fillMaxWidth()) {
+                if (showAudiobookBar && !isDaisyDocument) {
+                    AudiobookBar(
+                        document = document,
+                        onClose = { showAudiobookBar = false },
+                        onUseTts = { showAudiobookBar = false; showReadAloudBar = true },
+                        onBeforePlay = audioStartHere,
+                        slim = !isUiVisible
+                    )
+                }
+                // Read aloud with a Piper voice (on the tablet).
+                if (showReadAloudBar && !isDaisyDocument) {
+                    ReadAloudBar(
+                        document = document,
+                        startHere = {
+                            com.example.reader.ReadAloud.Start(
+                                pdfPage = if (isPdfDocument) currentActivePage else 0,
+                                href = if (isPdfDocument) "" else readingHref, progression = readingProgression,
+                                text = if (!isPdfDocument && readingHref.isBlank()) activePageTextForTts.take(300) else ""
+                            )
+                        },
+                        onClose = { showReadAloudBar = false }
+                    )
+                }
                 KOReaderBottomStatusBar(
                     currentPage = currentActivePage,
                     totalPages = activeTotalPages.coerceAtLeast(1),
@@ -1177,6 +1202,7 @@ fun ReaderScreen(
                     onScrubberClick = { showQuickScrubberDialog = true },
                     onToggleFullscreen = { isUiVisible = !isUiVisible }
                 )
+                }
             },
             containerColor = activeReaderTheme.backgroundColor
         ) { innerPadding ->
@@ -1760,33 +1786,6 @@ fun ReaderScreen(
                             daisyAudioManager.pause()
                             showDaisyAudioBar = false
                         }
-                    )
-                }
-
-                // The audiobook player (Media3; keeps playing with the screen off)
-                if (showAudiobookBar && !isDaisyDocument) {
-                    AudiobookBar(
-                        document = document,
-                        onClose = { showAudiobookBar = false },
-                        onUseTts = { showAudiobookBar = false; showReadAloudBar = true },
-                        onBeforePlay = audioStartHere,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = if (isUiVisible) 52.dp else 14.dp)
-                    )
-                }
-
-                // Read aloud with a Piper voice (on the tablet): the bar at the bottom.
-                if (showReadAloudBar && !isDaisyDocument) {
-                    ReadAloudBar(
-                        document = document,
-                        startHere = {
-                            com.example.reader.ReadAloud.Start(
-                                pdfPage = if (isPdfDocument) currentActivePage else 0,
-                                href = if (isPdfDocument) "" else readingHref, progression = readingProgression,
-                                text = if (!isPdfDocument && readingHref.isBlank()) activePageTextForTts.take(300) else ""
-                            )
-                        },
-                        onClose = { showReadAloudBar = false },
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = if (isUiVisible) 52.dp else 14.dp)
                     )
                 }
 

@@ -1,0 +1,268 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Continue reading widget while an audiobook is playing: the book, its controls, the sentences as they are read, and the other books in one line. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/listen_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_continue_widget"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingBottom="4dp">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.06"
+            android:text="LISTENING"
+            android:textColor="#111111"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/listen_speed"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:textColor="#3F3F46"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:background="#111111"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:id="@+id/listen_book"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingTop="8dp"
+        android:paddingBottom="6dp">
+        <ImageView
+            android:id="@+id/listen_cover"
+            android:layout_width="48dp"
+            android:layout_height="72dp"
+            android:background="#111111"
+            android:contentDescription="@null"
+            android:padding="1.5dp"
+            android:scaleType="centerCrop" />
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/listen_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="serif"
+                android:maxLines="2"
+                android:textColor="#111111"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/listen_chapter"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#3F3F46"
+                android:textSize="11.5sp" />
+            <ImageView
+                android:id="@+id/listen_progress"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="5dp"
+                android:contentDescription="@null"
+                android:scaleType="fitXY" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/listen_controls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingBottom="6dp">
+        <TextView
+            android:id="@+id/listen_back"
+            android:layout_width="52dp"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_widget_key"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:text="−30"
+            android:textColor="#111111"
+            android:textSize="13sp" />
+        <ImageView
+            android:id="@+id/listen_play"
+            android:layout_width="64dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="#111111"
+            android:contentDescription="Play or pause"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_play" />
+        <TextView
+            android:id="@+id/listen_fwd"
+            android:layout_width="52dp"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_widget_key"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:text="+30"
+            android:textColor="#111111"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/listen_lyrics"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/listen_b3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#71717A"
+            android:textSize="12sp"
+            
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/listen_b2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#52525B"
+            android:textSize="12sp"
+            
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/listen_b1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#3F3F46"
+            android:textSize="13sp"
+            
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/listen_now"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#EFE3B8"
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#111111"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/listen_a1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#3F3F46"
+            android:textSize="13sp"
+            
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/listen_a2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#52525B"
+            android:textSize="12sp"
+            
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/listen_a3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="2"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#71717A"
+            android:textSize="12sp"
+            
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <ImageView
+        android:id="@+id/listen_others_rule"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#111111"
+        android:contentDescription="@null" />
+    <TextView
+        android:id="@+id/listen_others"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingTop="5dp"
+        android:textColor="#3F3F46"
+        android:textSize="11sp" />
+</LinearLayout>

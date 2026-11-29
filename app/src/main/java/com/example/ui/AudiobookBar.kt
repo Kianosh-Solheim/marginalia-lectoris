@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
@@ -40,7 +41,7 @@ private fun clock(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "
  * Without audio yet it offers to add the files.
  */
 @Composable
-fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() -> Unit)?, modifier: Modifier = Modifier, onBeforePlay: () -> Unit = {}) {
+fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() -> Unit)?, modifier: Modifier = Modifier, onBeforePlay: () -> Unit = {}, slim: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val changes by Audiobooks.changes.collectAsState()
@@ -74,52 +75,85 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
     var showSleep by remember { mutableStateOf(false) }
     var noteAtMs by remember { mutableStateOf<Long?>(null) }
 
-    Column(modifier.fillMaxWidth().background(Color.White).border(1.dp, Color.Black).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    var expanded by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    // Docked under the text (the reader gives it room), never over it: a rule along the top edge.
+    Column(modifier.fillMaxWidth().background(Color.White).topRule()) {
         if (has == false || busy.isNotBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (busy.isNotBlank()) busy else "No audiobook for this book yet.", modifier = Modifier.weight(1f), fontSize = 14.sp)
-                if (busy.isBlank()) InkButton("Add audio files…", filled = true, onClick = { pick.launch(AUDIO_PICK_TYPES) })
-                if (onUseTts != null && busy.isBlank()) InkButton("Read aloud (TTS)", onClick = onUseTts)
-                InkButton("×", onClick = onClose)
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (busy.isNotBlank()) busy else "No audiobook for this book yet.", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    if (busy.isBlank()) InkButton("Add audio files…", filled = true, onClick = { pick.launch(AUDIO_PICK_TYPES) })
+                    if (onUseTts != null && busy.isBlank()) InkButton("Read aloud (TTS)", onClick = onUseTts)
+                    InkButton("×", onClick = onClose)
+                }
+                if (busy.isBlank()) Text("One .m4b or .opus with chapters, all the .mp3 or .opus files at once (they are put in name order), or a DAISY talking book (.zip). They are kept in the book’s folder: “Audiobook – title”. You can also add them in the web view, on the book’s page.", fontSize = 12.sp, color = Color(0xFF52525B))
             }
-            if (busy.isBlank()) Text("One .m4b or .opus with chapters, all the .mp3 or .opus files at once (they are put in name order), or a DAISY talking book (.zip). They are kept in the book’s folder: “Audiobook – title”. You can also add them in the web view, on the book’s page.", fontSize = 12.sp, color = Color(0xFF52525B))
             return@Column
         }
-        if (has == null || st.docId != document.id) { Text("Loading the audiobook…", fontSize = 13.sp); return@Column }
+        if (has == null || st.docId != document.id) { Text("Loading the audiobook…", fontSize = 13.sp, modifier = Modifier.padding(14.dp)); return@Column }
         val dur = st.durationMs.coerceAtLeast(1)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(st.chapter.ifBlank { document.title }, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${clock(st.positionMs)} / ${clock(st.durationMs)}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-            Text("−${clock(((st.durationMs - st.positionMs) / st.speed.coerceAtLeast(0.5f)).toLong())}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFF52525B))
+        val frac = (st.positionMs.toFloat() / dur).coerceIn(0f, 1f)
+        val playPause = { if (!st.playing) onBeforePlay(); AudiobookPlayer.toggle(context) }
+
+        // Full screen: one slim line that stays put; the progress is the thick part of the rule above it.
+        if (slim && !expanded) {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).drawBehind { drawRect(Color.Black, size = androidx.compose.ui.geometry.Size(size.width * frac, 3.dp.toPx())) }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                PlayPauseButton(st.playing, playPause, width = 40.dp, height = 34.dp)
+                Text(st.chapter.ifBlank { document.title }, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(clock(st.positionMs), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFF3F3F46))
+                ListenKey("⌃", { expanded = true }, width = 40.dp, height = 34.dp, description = "Show the whole player")
+            }
+            return@Column
         }
-        // The place in the whole book: tap anywhere on the line to go there.
-        Box(Modifier.fillMaxWidth().height(22.dp).pointerInput(dur) {
-            detectTapGestures { off -> AudiobookPlayer.seekTo((off.x / size.width.coerceAtLeast(1) * dur).toLong()) }
-        }) {
-            Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(2.dp).background(Color(0xFFD4D4D8)))
-            AudiobookPlayer.chapters().forEach { (_, ms) -> Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(ms.toFloat() / dur).height(10.dp).wrapContentWidth(Alignment.End).width(1.dp).background(Color(0xFF9CA3AF))) }
-            Box(Modifier.align(Alignment.CenterStart).fillMaxWidth((st.positionMs.toFloat() / dur).coerceIn(0f, 1f)).height(4.dp).background(Color.Black))
+
+        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SmallCover(document, 34.dp, 50.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(st.chapter.ifBlank { document.title }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val left = ((st.durationMs - st.positionMs) / st.speed.coerceAtLeast(0.5f)).toLong()
+                    Text("${clock(st.positionMs)} / ${clock(st.durationMs)} · ${clock(left)} left" + (if (st.speed != 1f) " at ${"%.2g".format(st.speed)}×" else ""),
+                        fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFF3F3F46), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                InkButton("Note here", onClick = { noteAtMs = st.positionMs })
+                Box {
+                    InkButton("⋯", onClick = { menu = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(Color.White)) {
+                        DropdownMenuItem(text = { Text("Speed: ${"%.2g".format(st.speed)}×") }, onClick = {
+                            val speeds = listOf(0.8f, 1f, 1.1f, 1.25f, 1.5f, 1.75f, 2f)
+                            AudiobookPlayer.setSpeed(speeds[(speeds.indexOfFirst { it >= st.speed - 0.01f } + 1) % speeds.size])
+                        })
+                        DropdownMenuItem(text = { Text(when { st.sleepAtChapterEnd -> "Sleep: at the chapter end"; st.sleepAt > 0 -> "Sleep: in ${((st.sleepAt - System.currentTimeMillis()) / 60000 + 1)} min"; else -> "Sleep timer…" }) },
+                            onClick = { menu = false; showSleep = true })
+                        DropdownMenuItem(text = { Text("Chapters and files…") }, onClick = { menu = false; showFiles = true })
+                        if (onUseTts != null) DropdownMenuItem(text = { Text("Read aloud with a voice instead") }, onClick = { menu = false; onUseTts() })
+                    }
+                }
+                if (slim) InkButton("⌄", onClick = { expanded = false })
+                InkButton("×", onClick = onClose)
+            }
+            // The place in the whole book: tap anywhere on the line to go there.
+            Box(Modifier.fillMaxWidth().height(18.dp).pointerInput(dur) {
+                detectTapGestures { off -> AudiobookPlayer.seekTo((off.x / size.width.coerceAtLeast(1) * dur).toLong()) }
+            }) {
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(2.dp).background(Color(0xFFD4D4D8)))
+                AudiobookPlayer.chapters().forEach { (_, ms) -> Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(ms.toFloat() / dur).height(10.dp).wrapContentWidth(Alignment.End).width(1.dp).background(Color(0xFF71717A))) }
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(frac).height(4.dp).background(Color.Black))
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
+                ListenKey("|◁", { AudiobookPlayer.chapterStep(-1) }, width = 52.dp, description = "Previous chapter")
+                ListenKey("−30", { AudiobookPlayer.skip(-30_000) }, description = "Back 30 seconds")
+                PlayPauseButton(st.playing, playPause)
+                ListenKey("+30", { AudiobookPlayer.skip(30_000) }, description = "Forward 30 seconds")
+                ListenKey("▷|", { AudiobookPlayer.chapterStep(1) }, width = 52.dp, description = "Next chapter")
+            }
+            // While a computer makes this book's sync map (Marginalia Companion), its progress.
+            CompanionBookLine(document.uuid)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            InkButton("|◁", onClick = { AudiobookPlayer.chapterStep(-1) })
-            InkButton("−30", onClick = { AudiobookPlayer.skip(-30_000) })
-            InkButton(if (st.playing) "Pause" else "Play", filled = true, onClick = { if (!st.playing) onBeforePlay(); AudiobookPlayer.toggle(context) })
-            InkButton("+30", onClick = { AudiobookPlayer.skip(30_000) })
-            InkButton("▷|", onClick = { AudiobookPlayer.chapterStep(1) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            InkButton("Note here", onClick = { noteAtMs = st.positionMs })
-            Spacer(Modifier.weight(1f))
-            InkButton("%.2gx".format(st.speed), onClick = {
-                val speeds = listOf(0.8f, 1f, 1.1f, 1.25f, 1.5f, 1.75f, 2f)
-                AudiobookPlayer.setSpeed(speeds[(speeds.indexOfFirst { it >= st.speed - 0.01f } + 1) % speeds.size])
-            })
-            InkButton(when { st.sleepAtChapterEnd -> "Sleep: ch. end"; st.sleepAt > 0 -> "Sleep ${((st.sleepAt - System.currentTimeMillis()) / 60000 + 1)}m"; else -> "Sleep" }, onClick = { showSleep = true })
-            InkButton("Files", onClick = { showFiles = true })
-            InkButton("×", onClick = onClose)
-        }
-        // While a computer makes this book's sync map (Marginalia Companion), its progress.
-        CompanionBookLine(document.uuid)
     }
 
     noteAtMs?.let { ms ->

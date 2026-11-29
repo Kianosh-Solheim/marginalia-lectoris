@@ -86,6 +86,18 @@ class ContinueReadingWidgetProvider : AppWidgetProvider() {
             ACTION_REFRESH_CONTINUE_WIDGET -> {
                 refreshAllWidgets(context)
             }
+            ListeningWidget.ACTION_TOGGLE -> {
+                com.example.reader.AudiobookPlayer.toggle(context)
+                ListeningWidget.refreshSoon(context)
+            }
+            ListeningWidget.ACTION_BACK -> {
+                com.example.reader.AudiobookPlayer.skip(-30_000)
+                ListeningWidget.refreshSoon(context)
+            }
+            ListeningWidget.ACTION_FORWARD -> {
+                com.example.reader.AudiobookPlayer.skip(30_000)
+                ListeningWidget.refreshSoon(context)
+            }
             ACTION_CYCLE_CONTINUE_FILTER -> {
                 if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     val current = getFilterForWidget(context, widgetId)
@@ -487,6 +499,14 @@ class ContinueReadingWidgetProvider : AppWidgetProvider() {
                 } catch (_: Throwable) {
                     emptyList()
                 }
+            }
+
+            // While an audiobook plays (or is paused, still loaded): the listening view.
+            val ab = com.example.reader.AudiobookPlayer.state.value
+            if (ab.docId != 0L && ab.started) {
+                val doc = allDocs.firstOrNull { it.id == ab.docId }
+                    ?: runCatching { runBlocking { AppDatabase.getInstance(context).documentDao().getDocumentById(ab.docId) } }.getOrNull()
+                if (doc != null) return ListeningWidget.build(context, appWidgetId, layout, doc, ab, allDocs)
             }
 
             // Use selectFeaturedAndShelves so the top displays the 2 most recently read items

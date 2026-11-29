@@ -61,12 +61,20 @@ function abUpload(d, files, done) {
 
 const AB_SPEEDS = [0.8, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
+const AB_PLAY_SVG = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z" fill="currentColor"/></svg>';
+const AB_PAUSE_SVG = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><rect x="3" y="2" width="3.5" height="12" fill="currentColor"/><rect x="9.5" y="2" width="3.5" height="12" fill="currentColor"/></svg>';
+
+// The one audiobook that is playing (or was last played) in this page. It keeps playing when you leave the reader;
+// the bar at the foot of the window (abMini) then shows it.
+let abNow = null;   // { d, player }
+
 /** A player over the book's files as one timeline; the place is saved on the tablet. */
 function abPlayer(d, a, hooks = {}) {
   const audio = new Audio(); audio.preload = 'metadata';
   let idx = -1, pendingSeek = null, lastSave = 0, stopped = false;
   const files = a.files, total = a.durationMs || 1, chapters = a.chapters || [];
   const global = () => (files[idx] ? files[idx].startMs : 0) + Math.round(audio.currentTime * 1000);
+  const pos = () => (idx < 0 ? (a.positionMs || 0) : global());
   const locate = ms => { let i = files.length - 1; while (i > 0 && files[i].startMs > ms) i--; return [Math.max(0, i), Math.max(0, ms - (files[Math.max(0, i)] || { startMs: 0 }).startMs)]; };
   const open = (i, offMs, play) => {
     if (i !== idx) { idx = i; audio.src = `/api/doc/${d.id}/audiobook/file/${i}`; pendingSeek = offMs / 1000; audio.load(); }
@@ -83,46 +91,118 @@ function abPlayer(d, a, hooks = {}) {
   const seek = ms => { const [i, o] = locate(Math.max(0, Math.min(total - 500, ms))); open(i, o, !audio.paused); setTimeout(() => { draw(); save(true); }, 300); };
   const chapterAt = ms => { let k = -1; chapters.forEach((c, j) => { if (c.startMs <= ms) k = j; }); return k; };
   // Play: where the reader is (hooks.beforePlay may give a place), else where it stopped.
-  const playBtn = h('button', { class: 'btn fill', style: { minWidth: '80px' }, onclick: () => {
+  const toggle = () => {
     if (!audio.paused) { audio.pause(); return; }
-    const here = hooks.beforePlay ? hooks.beforePlay(idx < 0 ? (a.positionMs || 0) : global()) : null;
+    const here = hooks.beforePlay ? hooks.beforePlay(pos()) : null;
     if (here != null) open(...locate(here), true);
-    else if (idx < 0) open(...locate(a.positionMs || 0), true); else audio.play();
-  } }, 'Play');
+    else if (idx < 0) open(...locate(a.positionMs || 0), true); else audio.play().catch(() => {});
+  };
+  const chapterStep = dir => {
+    const g = pos(), k = chapterAt(g);
+    if (dir < 0) seek(k >= 0 && g - chapters[k].startMs > 3000 ? chapters[k].startMs : (chapters[k - 1] || { startMs: 0 }).startMs);
+    else if (chapters[k + 1]) seek(chapters[k + 1].startMs);
+  };
+  const cycleSpeed = () => { speed = AB_SPEEDS[(AB_SPEEDS.findIndex(s => s >= speed - 0.01) + 1) % AB_SPEEDS.length]; audio.playbackRate = speed; draw(); save(true); abMiniDraw(); };
+  const playBtn = h('button', { class: 'btn fill abplay', onclick: toggle });
   const title = h('b', { class: 'abtitle' });
   const time = h('span', { class: 'mono muted' });
   const line = h('div', { class: 'abline', title: 'Go to this place' }, h('i'));
   chapters.forEach(c => line.append(h('b', { style: { left: (c.startMs / total * 100) + '%' } })));
   line.addEventListener('click', e => { const r = line.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * total); });
-  const spd = h('button', { class: 'btn quiet', onclick: () => { speed = AB_SPEEDS[(AB_SPEEDS.findIndex(s => s >= speed - 0.01) + 1) % AB_SPEEDS.length]; audio.playbackRate = speed; draw(); save(true); } });
+  const spd = h('button', { class: 'btn quiet', onclick: cycleSpeed });
   const chap = h('select', { class: 'abchap', style: { width: 'auto', maxWidth: '260px' } }, chapters.map((c, j) => h('option', { value: j }, `${clockOf(c.startMs)} · ${c.title}`)));
   chap.addEventListener('change', () => seek(chapters[+chap.value].startMs));
   const note = h('div', { class: 'muted', style: { fontSize: '12px' } });
   const draw = () => {
-    const g = idx < 0 ? (a.positionMs || 0) : global();
+    const g = pos();
     line.firstChild.style.width = Math.min(100, g / total * 100) + '%';
     time.textContent = `${clockOf(g)} / ${clockOf(total)}`;
     const k = chapterAt(g); title.textContent = k >= 0 ? chapters[k].title : d.title;
     if (k >= 0 && chap.value !== String(k)) chap.value = String(k);
-    playBtn.textContent = audio.paused ? 'Play' : 'Pause';
+    const icon = audio.paused ? AB_PLAY_SVG : AB_PAUSE_SVG;
+    if (playBtn.dataset.icon !== icon) { playBtn.innerHTML = icon; playBtn.dataset.icon = icon; }
+    playBtn.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause'); playBtn.title = audio.paused ? 'Play' : 'Pause';
     spd.textContent = speed + '×';
   };
-  // Leaving the book's page stops the sound (and saves the place).
-  audio.addEventListener('timeupdate', () => { if (!el.isConnected) { api_stop(); return; } draw(); if (!audio.paused) save(false); if (hooks.onTime) hooks.onTime(global(), !audio.paused); });
-  audio.addEventListener('play', draw); audio.addEventListener('pause', () => { draw(); if (!stopped) save(true); });
-  const el = h('div', { class: 'abplayer' },
-    h('div', { class: 'row', style: { alignItems: 'baseline', gap: '10px' } }, title, h('span', { style: { flex: 1 } }), time), line,
-    h('div', { class: 'row', style: { gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
-      h('button', { class: 'btn quiet', title: 'Previous chapter', onclick: () => { const g = idx < 0 ? a.positionMs : global(), k = chapterAt(g); seek(k >= 0 && g - chapters[k].startMs > 3000 ? chapters[k].startMs : (chapters[k - 1] || { startMs: 0 }).startMs); } }, '|◁'),
-      h('button', { class: 'btn quiet', onclick: () => seek((idx < 0 ? a.positionMs : global()) - 30000) }, '−30'),
-      playBtn,
-      h('button', { class: 'btn quiet', onclick: () => seek((idx < 0 ? a.positionMs : global()) + 30000) }, '+30'),
-      h('button', { class: 'btn quiet', title: 'Next chapter', onclick: () => { const k = chapterAt(idx < 0 ? a.positionMs : global()); if (chapters[k + 1]) seek(chapters[k + 1].startMs); } }, '▷|'),
-      spd, chapters.length > 1 ? chap : null), note);
-  const api_stop = () => { stopped = true; if (!audio.paused) { save(true); audio.pause(); } audio.removeAttribute('src'); };
+  // Leaving the page stops the sound, unless this is the book that is playing: that one goes on, in the bar at the foot.
+  audio.addEventListener('timeupdate', () => {
+    if (!el.isConnected && !(abNow && abNow.player === api)) { api_stop(); return; }
+    draw(); if (!audio.paused) save(false);
+    if (hooks.onTime) hooks.onTime(global(), !audio.paused);
+    abMiniDraw();
+  });
+  audio.addEventListener('play', () => {
+    // One book at a time: starting this one stops the one that played before.
+    if (abNow && abNow.player !== api) abNow.player.stop();
+    abNow = { d, player: api };
+    draw(); abMiniDraw();
+  });
+  audio.addEventListener('pause', () => { draw(); if (!stopped) save(true); abMiniDraw(); });
+  const keys = h('div', { class: 'abkeys' },
+    h('button', { class: 'btn quiet', title: 'Previous chapter', 'aria-label': 'Previous chapter', onclick: () => chapterStep(-1) }, '|◁'),
+    h('button', { class: 'btn quiet mono', title: 'Back 30 seconds', onclick: () => seek(pos() - 30000) }, '−30'),
+    playBtn,
+    h('button', { class: 'btn quiet mono', title: 'Forward 30 seconds', onclick: () => seek(pos() + 30000) }, '+30'),
+    h('button', { class: 'btn quiet', title: 'Next chapter', 'aria-label': 'Next chapter', onclick: () => chapterStep(1) }, '▷|'));
+  const el = h('div', { class: 'abplayer' }, line,
+    h('div', { class: 'abrow' },
+      h('div', { class: 'abinfo' }, title, time),
+      keys,
+      h('div', { class: 'abmore' }, spd, chapters.length > 1 ? chap : null)), note);
+  const api_stop = () => { stopped = true; if (!audio.paused) { save(true); audio.pause(); } audio.removeAttribute('src'); idx = -1; if (abNow && abNow.player === api) { abNow = null; abMiniDraw(); } };
+  const api = {
+    el, d, stop: api_stop, toggle, chapterStep, cycleSpeed,
+    skip: ms => seek(pos() + ms),
+    playAt: ms => { const [i, o] = locate(Math.max(0, ms)); open(i, o, true); setTimeout(draw, 300); },
+    position: pos, total, playing: () => !audio.paused, speed: () => speed,
+    chapter: () => { const k = chapterAt(pos()); return k >= 0 ? chapters[k].title : ''; },
+    setHooks: hk => { hooks = hk || {}; },
+    sentenceAt: null   // set by the reader when the book has a sync map
+  };
   draw();
-  return { el, stop: api_stop, playAt: ms => { const [i, o] = locate(Math.max(0, ms)); open(i, o, true); setTimeout(draw, 300); }, position: () => (idx < 0 ? (a.positionMs || 0) : global()) };
+  return api;
 }
+
+/** The bar at the foot of the window while a book plays outside its reader: the controls, the sentence, and the way back. */
+let abMiniEl = null;
+function abMiniDraw() {
+  const now = abNow, show = !!(now && !now.player.el.isConnected);
+  document.body.classList.toggle('abmini-on', show);
+  if (!show) { if (abMiniEl) abMiniEl.hidden = true; return; }
+  const p = now.player, d = now.d;
+  if (!abMiniEl || abMiniEl._doc !== d.id) {
+    if (abMiniEl) abMiniEl.remove();
+    const play = h('button', { class: 'btn fill abplay', onclick: () => abNow && abNow.player.toggle() });
+    const spd = h('button', { class: 'btn mono', title: 'Speed', onclick: () => abNow && abNow.player.cycleSpeed() });
+    abMiniEl = h('div', { class: 'abmini', role: 'region', 'aria-label': 'Now playing' },
+      h('i', { class: 'abmini-prog' }),
+      h('img', { class: 'abmini-cover', src: coverUrl(d), alt: '' }),
+      h('div', { class: 'abmini-info' }, h('b', { class: 'abmini-title' }, d.title), h('span', { class: 'abmini-time' })),
+      h('div', { class: 'abkeys' },
+        h('button', { class: 'btn', 'aria-label': 'Previous chapter', title: 'Previous chapter', onclick: () => abNow && abNow.player.chapterStep(-1) }, '|◁'),
+        h('button', { class: 'btn mono', title: 'Back 30 seconds', onclick: () => abNow && abNow.player.skip(-30000) }, '−30'),
+        play,
+        h('button', { class: 'btn mono', title: 'Forward 30 seconds', onclick: () => abNow && abNow.player.skip(30000) }, '+30'),
+        h('button', { class: 'btn', 'aria-label': 'Next chapter', title: 'Next chapter', onclick: () => abNow && abNow.player.chapterStep(1) }, '▷|')),
+      h('p', { class: 'abmini-sent' }),
+      spd,
+      h('button', { class: 'btn', onclick: () => { location.hash = `#/read/${d.id}`; } }, 'Open the book'),
+      h('button', { class: 'btn', 'aria-label': 'Stop and close', title: 'Stop and close', onclick: () => abNow && abNow.player.stop() }, '×'));
+    abMiniEl._doc = d.id; abMiniEl._play = play; abMiniEl._spd = spd;
+    document.body.append(abMiniEl);
+  }
+  abMiniEl.hidden = false;
+  const g = p.position();
+  abMiniEl.querySelector('.abmini-prog').style.width = Math.min(100, g / p.total * 100) + '%';
+  abMiniEl.querySelector('.abmini-time').textContent = [p.chapter(), `${clockOf(g)} of ${clockOf(p.total)}`].filter(Boolean).join(' · ');
+  const sent = p.sentenceAt ? (p.sentenceAt(g) || '') : '';
+  const se = abMiniEl.querySelector('.abmini-sent'); const st = sent ? `“${sent}”` : ''; if (se.textContent !== st) se.textContent = st;
+  const icon = p.playing() ? AB_PAUSE_SVG : AB_PLAY_SVG;
+  if (abMiniEl._play.dataset.icon !== icon) { abMiniEl._play.innerHTML = icon; abMiniEl._play.dataset.icon = icon; }
+  abMiniEl._play.setAttribute('aria-label', p.playing() ? 'Pause' : 'Play');
+  abMiniEl._spd.textContent = p.speed() + '×';
+}
+window.addEventListener('hashchange', () => setTimeout(abMiniDraw, 50));
 
 // ------------------------------------------------------------------ syncing the audio with the text
 
@@ -460,15 +540,16 @@ async function abReaderAttach(ctx, viewer, d, bar, root) {
     return best;
   };
   let last = -1;
-  const player = abPlayer(d, a, {
+  let host = null;
+  const hooks = {
     onTime: (ms, playing) => {
-      if (!sents.length) return;
+      if (!sents.length || !host || !host.isConnected) return;
       const i = indexAt(ms);
       if (i !== last) { last = i; viewer.audioMark(sents[i] || null, playing); }
     },
     // Whispersync: Play starts where you are reading, unless the sentence it stopped at is on the page in view.
     beforePlay: ms => {
-      if (!sents.length || !viewer.audioHere) return null;
+      if (!sents.length || !viewer.audioHere || !host || !host.isConnected) return null;
       const here = viewer.audioHere(), cur = indexAt(ms);
       if (here.page) {
         if (cur >= 0 && sents[cur].l.p === here.page) return null;
@@ -483,14 +564,21 @@ async function abReaderAttach(ctx, viewer, d, bar, root) {
       }
       return null;
     }
-  });
-  const host = h('div', { class: 'rabook', hidden: localGet('ml.abar', '0') !== '1' }, player.el,
+  };
+  // The book that is already playing (you left the reader and came back): the same player, it does not stop.
+  const playing = abNow && abNow.d.id === d.id;
+  const player = playing ? abNow.player : abPlayer(d, a, hooks);
+  if (playing) player.setHooks(hooks);
+  if (sents.length) player.sentenceAt = ms => { const i = indexAt(ms); return i >= 0 ? sents[i].x : ''; };
+  host = h('div', { class: 'rabook', hidden: !playing && localGet('ml.abar', '0') !== '1' }, player.el,
     sents.length ? null : h('div', { class: 'muted', style: { fontSize: '12px' } }, 'Not synced with the text yet — on the book’s page, “Sync with the text…” makes the text follow the audio.'));
   const btn = h('button', { class: 'btn' + (host.hidden ? '' : ' fill'), title: 'The audiobook: listen while the text follows', onclick: () => { host.hidden = !host.hidden; btn.classList.toggle('fill', !host.hidden); localSet('ml.abar', host.hidden ? '0' : '1'); } }, 'Listen');
   bar.insertBefore(btn, bar.querySelector('.rsep'));
   // At the foot of the reader, above the status line, as on the tablet (easy to reach, out of the text's way).
   const statusLine = root.querySelector('.rstatus');
   if (statusLine) root.insertBefore(host, statusLine); else root.append(host);
+  abMiniDraw();
+  if (playing && sents.length) { const i = indexAt(player.position()); if (i >= 0) { last = i; viewer.audioMark(sents[i], player.playing()); } }
   if (sents.length) ctx.audio = {
     playFromText: (text, page) => {
       const i = find(text, page, Math.max(0, last));
