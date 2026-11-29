@@ -260,7 +260,9 @@ class Daemon:
                 store.write(rel, {"updatedAt": d.get("updatedAt") or 0, "text": text, "asked": core.TEXT_VERSION})
                 if d["uuid"] in wanted:
                     self.wake_jobs.set()
-                if stale and (text.get("textVersion") or 1) > (have.get("text", {}).get("textVersion") or 1):
+                # Better text than the copy kept here, however it came to be fetched (the book may also have
+                # changed on the tablet): finished jobs are matched again from their transcripts.
+                if have and (text.get("textVersion") or 1) > ((have.get("text") or {}).get("textVersion") or 1):
                     self.rematch(d["uuid"], text)
         finally:
             self._texts_busy = False
