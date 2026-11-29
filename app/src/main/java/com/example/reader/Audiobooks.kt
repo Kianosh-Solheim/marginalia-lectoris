@@ -540,7 +540,8 @@ object AudiobookSync {
         val book = EpubParser.parseEpub(File(doc.filePath), "audiobook-${doc.id}")
         val units = JSONArray()
         book.chapters.forEachIndexed { c, ch -> ch.paragraphs.forEachIndexed { p, text -> if (text.isNotBlank()) units.put(JSONObject().put("c", c).put("p", p).put("h", ch.fileKey).put("text", text)) } }
-        return JSONObject().put("kind", "epub").put("units", units).put("language", book.language)
+        // textVersion 2: paragraphs after self-closing page markers are kept (the companion fetches the text again).
+        return JSONObject().put("kind", "epub").put("units", units).put("language", book.language).put("textVersion", 2)
     }
 
     /**

@@ -143,7 +143,7 @@ function abSyncRow(d, reload) {
     clear(row);
     const byPage = s.engine === 'daisy-pages';
     const pageBtn = isEpub(d) && d._abPages ? h('button', { class: 'btn quiet', title: 'At once, from the talking book’s printed pages: the text follows the audio page by page. “Sync with the text…” (Whisper) then makes it follow sentence by sentence.', onclick: () => abPageSync(d, reload) }, byPage ? 'Sync by page again' : 'Sync by printed page') : null;
-    if (s.exists) row.append(h('span', null, h('b', null, byPage ? 'Synced by printed page' : 'Synced with the text'), h('span', { class: 'muted' }, byPage ? ` · ${s.pages} of ${s.pagesTotal} pages · ${new Date(s.created).toLocaleDateString()}` : ` · ${Math.round(s.coverage * 100)}% of the sentences · ${new Date(s.created).toLocaleDateString()} · ${s.engine}`)),
+    if (s.exists) row.append(h('span', null, h('b', null, byPage ? 'Synced by printed page' : 'Synced with the text'), h('span', { class: 'muted' }, byPage ? ` · ${s.pages} of ${s.pagesTotal} pages · ${new Date(s.created).toLocaleDateString()}` : ` · ${Math.round(s.coverage * 100)}% of the sentences read aloud · ${new Date(s.created).toLocaleDateString()} · ${s.engine}`)),
       pageBtn,
       isEpub(d) ? h('button', { class: 'btn quiet', title: 'A copy of the EPUB with the audio and the sync built in (EPUB 3 Media Overlays), for other reading apps', onclick: () => abExportEpub(d) }, 'Export EPUB with audio…') : null,
       h('button', { class: 'btn quiet', onclick: () => abSyncDialog(d, reload) }, byPage ? 'Sync by sentence…' : 'Sync again…'));
@@ -271,7 +271,7 @@ async function abSyncDialog(d, reload) {
       map.language = /^pc_/.test(tr.modelKey || '') ? (tr.language || 'auto') : (m.lang || 'auto'); map.durationMs = a.durationMs;
       await api(`doc/${d.id}/audiobook/sync`, { method: 'POST', json: map, timeout: 120000 });
       close();
-      toast(`Synced: ${Math.round(map.coverage * 100)}% of the sentences have a place in the audio`, 5000);
+      toast(`Synced: ${Math.round(map.coverage * 100)}% of the sentences read aloud have a place in the audio`, 5000);
       reload();
     } catch (e) { console.error(e); setP('Stopped: ' + (e.message || e)); go.disabled = false; pick.disabled = false; running = false; }
   });
@@ -354,6 +354,16 @@ function abLis(pairs) {
  * anchors; between anchors the words are matched one by one; the rest of the time is spread over the words in
  * between when the pace is plausible. A sentence's time is when its first word is read.
  */
+// Sections an audiobook doesn't read aloud (by the EPUB file's name): left out of the coverage figure.
+const AB_UNREAD = /(^|[^a-z])(index|notes?|endnotes?|footnotes?|fn\d*|bibliography|references|copyright|toc|contents|nav|cover|also[_-]?by|praise|about[_-]?the[_-]?(author|publisher))([^a-z]|$)/i;
+/** The share of sentences timed, counted from the first timed sentence to the last (what the narrator reads). */
+function abReadCoverage(read) {
+  const a = read.indexOf(true), b = read.lastIndexOf(true);
+  if (a < 0) return 0;
+  let n = 0; for (let i = a; i <= b; i++) if (read[i]) n++;
+  return n / (b - a + 1);
+}
+
 function abAlign(text, segments) {
   const { toks, sents } = abBookTokens(text);
   const bIdx = []; toks.forEach((t, i) => { if (t.n) bIdx.push(i); });
@@ -405,21 +415,25 @@ function abAlign(text, segments) {
   // Sentences: when the first timed word is read (moved back by the words before it), in order.
   const pos = new Int32Array(toks.length).fill(-1); bIdx.forEach((ti, bi) => { pos[ti] = bi; });
   const out = []; let lastT2 = -1, timed = 0, counted = 0;
+  const read = []; // per sentence of 2+ words outside index, notes and the like: was it timed?
   sents.forEach(([s0, s1]) => {
     let first = -1, before = 0;
     for (let k = s0; k <= s1; k++) { const bi = pos[k]; if (bi < 0) continue; if (!isNaN(time[bi])) { first = bi; break; } before++; }
     const words = s1 - s0 + 1; if (words >= 2) counted++;
+    const spoken = words >= 2 && !(text.kind !== 'pdf' && AB_UNREAD.test(text.units[toks[s0].u].h || ''));
+    if (spoken) read.push(false);
     if (first < 0) return;
     let t = Math.round(time[first] - before * 350);
     if (t <= lastT2) { if (time[first] <= lastT2) return; t = lastT2 + 1; }
     lastT2 = t; if (words >= 2) timed++;
+    if (spoken) read[read.length - 1] = true;
     const u = text.units[toks[s0].u];
     const l = text.kind === 'pdf' ? { p: u.page, w: [toks[s0].i, toks[s1].u === toks[s0].u ? toks[s1].i : u.words.length - 1] } : { c: u.c, p: u.p, h: u.h || '', s: toks[s0].s, e: toks[s1].e };
     // The sentence's own text (the reader finds it on the page by it): exact for EPUB, the words joined for PDF.
     const x = (text.kind === 'pdf' || toks[s1].u !== toks[s0].u ? toks.slice(s0, s1 + 1).map(z => z.raw).join(' ') : u.text.slice(toks[s0].s, toks[s1].e)).slice(0, 400);
     out.push({ t, l, x });
   });
-  return { version: 1, kind: text.kind, created: Date.now(), coverage: counted ? timed / counted : 0, anchors: anchors.length, sentences: out };
+  return { version: 1, kind: text.kind, created: Date.now(), coverage: abReadCoverage(read), coverageAll: counted ? timed / counted : 0, anchors: anchors.length, sentences: out };
 }
 
 // ------------------------------------------------------------------ in the reader: listen while the text follows

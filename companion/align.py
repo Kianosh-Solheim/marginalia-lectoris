@@ -20,6 +20,19 @@ _END = re.compile('[.!?…]["\'”’»)\\]]*$')
 _OPEN = set('"\'“‘«([')
 
 
+# Sections an audiobook doesn't read aloud (by the EPUB file's name): left out of the coverage figure.
+AB_UNREAD = re.compile(r'(^|[^a-z])(index|notes?|endnotes?|footnotes?|fn\d*|bibliography|references|copyright|toc|contents|nav|cover|also[_-]?by|praise|about[_-]?the[_-]?(author|publisher))([^a-z]|$)', re.I)
+
+
+def read_coverage(read):
+    """The share of sentences timed, counted from the first timed sentence to the last (what the narrator reads)."""
+    if True not in read:
+        return 0
+    a = read.index(True)
+    b = len(read) - 1 - read[::-1].index(True)
+    return sum(read[a:b + 1]) / (b - a + 1)
+
+
 def js_round(x):
     """Math.round: halves go up."""
     return math.floor(x + 0.5)
@@ -226,6 +239,7 @@ def align(text, segments):
     for bi, ti in enumerate(b_idx):
         pos[ti] = bi
     out, last_t2, timed, counted = [], -1, 0, 0
+    read = []  # per sentence of 2+ words outside index, notes and the like: was it timed?
     for s0, s1 in sents:
         first, before = -1, 0
         for k in range(s0, s1 + 1):
@@ -239,6 +253,9 @@ def align(text, segments):
         words = s1 - s0 + 1
         if words >= 2:
             counted += 1
+        spoken = words >= 2 and not (text['kind'] != 'pdf' and AB_UNREAD.search(text['units'][toks[s0]['u']].get('h') or ''))
+        if spoken:
+            read.append(False)
         if first < 0:
             continue
         t = js_round(tm[first] - before * 350)
@@ -249,6 +266,8 @@ def align(text, segments):
         last_t2 = t
         if words >= 2:
             timed += 1
+        if spoken:
+            read[-1] = True
         u = text['units'][toks[s0]['u']]
         if text['kind'] == 'pdf':
             l = {'p': u['page'], 'w': [toks[s0]['i'], toks[s1]['i'] if toks[s1]['u'] == toks[s0]['u'] else len(u['words']) - 1]}
@@ -261,4 +280,4 @@ def align(text, segments):
         x = u16slice(x, 0, 400)
         out.append({'t': int(t), 'l': l, 'x': x})
     return {'version': 1, 'kind': text['kind'], 'created': int(time.time() * 1000),
-            'coverage': timed / counted if counted else 0, 'anchors': len(anchors), 'sentences': out}
+            'coverage': read_coverage(read), 'coverageAll': timed / counted if counted else 0, 'anchors': len(anchors), 'sentences': out}

@@ -341,6 +341,9 @@ class Tablet:
 
 # ------------------------------------------------------------------ speech
 
+# The tablet's EPUB text extraction; 2: paragraphs after self-closing page markers are no longer lost.
+TEXT_VERSION = 2
+
 MODEL_MB = {"base.en": 145, "small.en": 484, "small": 484, "medium": 1530, "large-v3-turbo": 1620, "tiny": 75}
 
 
@@ -503,7 +506,7 @@ def job_tablet(tab, doc, key, restart, stop, log, progress):
     m["language"] = MODELS.get(key, {}).get("lang") or "auto"
     m["durationMs"] = total
     tab.save_map(doc["id"], m)
-    progress(1, f"Synced: {round(m['coverage'] * 100)}% of the sentences have a place in the audio. The map is in the book's folder on the tablet.")
+    progress(1, f"Synced: {round(m['coverage'] * 100)}% of the sentences read aloud have a place in the audio. The map is in the book's folder on the tablet.")
     return True
 
 

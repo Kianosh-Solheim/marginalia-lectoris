@@ -245,7 +245,10 @@ class Daemon:
                     continue
                 rel = os.path.join("texts", d["uuid"] + ".json")
                 have = store.read(rel)
-                if have and have.get("updatedAt", 0) >= (d.get("updatedAt") or 0):
+                # Fetched again when the book changed, or once when the tablet's text extraction has improved
+                # (TEXT_VERSION: older copies of an EPUB's text lost the paragraphs after self-closing page markers).
+                stale = have and (have.get("asked") or 1) < core.TEXT_VERSION
+                if have and have.get("updatedAt", 0) >= (d.get("updatedAt") or 0) and not stale:
                     continue
                 t = self.tablet()
                 try:
@@ -254,11 +257,34 @@ class Daemon:
                     return
                 except Exception:
                     continue
-                store.write(rel, {"updatedAt": d.get("updatedAt") or 0, "text": text})
+                store.write(rel, {"updatedAt": d.get("updatedAt") or 0, "text": text, "asked": core.TEXT_VERSION})
                 if d["uuid"] in wanted:
                     self.wake_jobs.set()
+                if stale and (text.get("textVersion") or 1) > (have.get("text", {}).get("textVersion") or 1):
+                    self.rematch(d["uuid"], text)
         finally:
             self._texts_busy = False
+
+    def rematch(self, uuid, text):
+        """
+        The book's text is better now: finished jobs for it are matched again from the transcript kept here
+        (no new transcription, no copying) and the new map is sent.
+        """
+        from align import align
+        for j in store.jobs():
+            if j.get("uuid") != uuid or j.get("state") != "done":
+                continue
+            tr = store.read(os.path.join("transcripts", j["id"] + ".json"))
+            if not tr or not tr.get("segments"):
+                continue
+            old = store.read(os.path.join("maps", j["id"] + ".json")) or {}
+            m = align(text, tr["segments"])
+            for k in ("engine", "language", "durationMs"):
+                if old.get(k) is not None:
+                    m[k] = old[k]
+            store.write(os.path.join("maps", j["id"] + ".json"), m)
+            self.set_job(j, "send", 1.0, f"Matched again with the book's full text: {round(m['coverage'] * 100)}% of the sentences read aloud. Sent the next time the tablet is on this Wi-Fi.")
+            self.wake_net.set()
 
     def send(self, t, j):
         lib = {d["uuid"]: d for d in (store.read("library.json", {}) or {}).get("docs", [])}
@@ -310,7 +336,7 @@ class Daemon:
             import shutil
             shutil.rmtree(self.copy_dir(j), ignore_errors=True)
             note = " The copy on this computer is removed."
-        self.set_job(j, "done", 1.0, f"Synced: {round(m.get('coverage', 0) * 100)}% of the sentences have a place in the audio.{note}")
+        self.set_job(j, "done", 1.0, f"Synced: {round(m.get('coverage', 0) * 100)}% of the sentences read aloud have a place in the audio.{note}")
         try:
             self.refresh_library(t)
         except Exception:
@@ -510,7 +536,7 @@ class Daemon:
         m["durationMs"] = total
         store.write(os.path.join("maps", j["id"] + ".json"), m)
         j["copied"] = True
-        self.set_job(j, "send", 1.0, f"Matched: {round(m['coverage'] * 100)}% of the sentences. Sent the next time the tablet is on this Wi-Fi.")
+        self.set_job(j, "send", 1.0, f"Matched: {round(m['coverage'] * 100)}% of the sentences read aloud. Sent the next time the tablet is on this Wi-Fi.")
         self.wake_net.set()
 
     def run_files_job(self, j, model):
@@ -572,7 +598,7 @@ class Daemon:
         m["durationMs"] = total
         store.write(os.path.join("maps", j["id"] + ".json"), m)
         j["localStarts"] = starts
-        self.set_job(j, "send", 1.0, f"Matched: {round(m['coverage'] * 100)}% of the sentences. Sent the next time the tablet is on this Wi-Fi.")
+        self.set_job(j, "send", 1.0, f"Matched: {round(m['coverage'] * 100)}% of the sentences read aloud. Sent the next time the tablet is on this Wi-Fi.")
         self.wake_net.set()
 
     @staticmethod

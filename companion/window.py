@@ -159,7 +159,7 @@ def run():
             return label
         m = d.get("map") or {}
         if m.get("exists"):
-            return f"Synced, {round((m.get('coverage') or 0) * 100)}% of sentences"
+            return f"Synced, {round((m.get('coverage') or 0) * 100)}% of sentences read aloud"
         return "Not made yet" if d.get("audiobook") else "—"
 
     def visible(d, j):

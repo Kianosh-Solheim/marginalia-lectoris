@@ -3470,7 +3470,7 @@ object EpubParser {
         val anchors = LinkedHashMap<String, String>()
         try {
             val pairedRegex = Regex(
-                "<([a-zA-Z0-9:]+)\\b([^>]*\\b(?:epub:type|role)\\s*=\\s*[\"'][^\"']*(?:pagebreak|doc-pagebreak)[^\"']*[\"'][^>]*)>(.*?)</\\1>",
+                "<([a-zA-Z0-9:]+)\\b([^>]*\\b(?:epub:type|role)\\s*=\\s*[\"'][^\"']*(?:pagebreak|doc-pagebreak)[^\"']*[\"'][^>]*?)(?<!/)>(.*?)</\\1>",
                 setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
             )
             var synthIdx = 1
@@ -3774,7 +3774,7 @@ object EpubParser {
         // 1. Replace explicit EPUB 3 / WAI-ARIA DPUB pagebreak tags:
         //    e.g. <span epub:type="pagebreak" title="42" id="page42"/> or <a role="doc-pagebreak" aria-label="42">42</a>
         val explicitPageBreakPairedRegex = Regex(
-            "<(span|a|div)([^>]*(?:epub:type|role|class)\\s*=\\s*[\"'][^\"']*(?:pagebreak|doc-pagebreak|page-break|pagenum)[^\"']*[\"'][^>]*)>(.*?)</\\1>",
+            "<(span|a|div)([^>]*(?:epub:type|role|class)\\s*=\\s*[\"'][^\"']*(?:pagebreak|doc-pagebreak|page-break|pagenum)[^\"']*[\"'][^>]*?)(?<!/)>(.*?)</\\1>",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
         result = explicitPageBreakPairedRegex.replace(result) { m ->
