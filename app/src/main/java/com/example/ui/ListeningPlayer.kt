@@ -139,6 +139,11 @@ fun HomeListeningPlayer(documents: List<DocumentEntity>, onOpenDocument: (Docume
         ListenKey("−30", { AudiobookPlayer.skip(-30_000) }, width = 52.dp, description = "Back 30 seconds")
         PlayPauseButton(st.playing, { AudiobookPlayer.toggle(context) }, width = 70.dp)
         ListenKey("+30", { AudiobookPlayer.skip(30_000) }, width = 52.dp, description = "Forward 30 seconds")
-        if (doc != null) ListenKey("Open", { onOpenDocument(doc) }, width = 64.dp, mono = false)
+        if (doc != null) {
+            // Reading the printed book: a photo of the page starts the audiobook at its top (needs a sync map).
+            val pagePhoto = rememberPagePhoto(doc)
+            if (pagePhoto.available) ListenKey("Page", pagePhoto.takePhoto, width = 64.dp, description = "Start from a photo of the page", mono = false)
+            ListenKey("Open", { onOpenDocument(doc) }, width = 64.dp, mono = false)
+        }
     }
 }

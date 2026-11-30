@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -74,6 +76,7 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
     var showFiles by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var noteAtMs by remember { mutableStateOf<Long?>(null) }
+    val pagePhoto = rememberPagePhoto(document)
 
     var expanded by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -119,6 +122,7 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
                     Text("${clock(st.positionMs)} / ${clock(st.durationMs)} · ${clock(left)} left" + (if (st.speed != 1f) " at ${"%.2g".format(st.speed)}×" else ""),
                         fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFF3F3F46), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (pagePhoto.available) InkButton("Page", icon = Icons.Outlined.PhotoCamera, onClick = pagePhoto.takePhoto)
                 InkButton("Note here", onClick = { noteAtMs = st.positionMs })
                 Box {
                     InkButton("⋯", onClick = { menu = true })
@@ -130,6 +134,8 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
                         DropdownMenuItem(text = { Text(when { st.sleepAtChapterEnd -> "Sleep: at the chapter end"; st.sleepAt > 0 -> "Sleep: in ${((st.sleepAt - System.currentTimeMillis()) / 60000 + 1)} min"; else -> "Sleep timer…" }) },
                             onClick = { menu = false; showSleep = true })
                         DropdownMenuItem(text = { Text("Chapters and files…") }, onClick = { menu = false; showFiles = true })
+                        DropdownMenuItem(text = { Text("Start from a photo of the page") }, onClick = { menu = false; pagePhoto.takePhoto() })
+                        DropdownMenuItem(text = { Text("Start from a photo already taken…") }, onClick = { menu = false; pagePhoto.choosePhoto() })
                         if (onUseTts != null) DropdownMenuItem(text = { Text("Read aloud with a voice instead") }, onClick = { menu = false; onUseTts() })
                     }
                 }
