@@ -383,7 +383,7 @@ h1 + p, h2 + p, h3 + p, h4 + p, h5 + p, h6 + p, blockquote + p, figure + p, .tab
 sup, sub { font-size: .72em; line-height: 0; }
 a { color: #0b5a8c; text-decoration: none; }
 .pagenum { font-size: .62em; font-weight: 600; color: #6b6b6b; text-indent: 0; font-style: normal; white-space: nowrap; padding: 0 .25em; margin: 0 .15em; border: 1px solid #b9b9b9; border-radius: .3em; vertical-align: .15em; }
-body.no-pagenums .pagenum { display: none; }
+body.no-pagenums .pagenum { font-size: 0; padding: 0; margin: 0; border: 0; }   /* hidden, but still in the text, so a reader can go to the page */
 blockquote { margin: 1em 1.6em; font-size: .95em; }
 blockquote p { text-indent: 0; margin-bottom: .4em; }
 p.bibl { text-align: right; font-style: italic; margin-top: .3em; text-indent: 0; }
@@ -449,7 +449,7 @@ async function wcEpub(chs, meta, store, opts) {
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
   zip.file('META-INF/container.xml', '<?xml version="1.0" encoding="utf-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
   const O = zip.folder('OEBPS'), lang = meta.lang || 'en';
-  O.file('style.css', WC_CSS);
+  O.file('style.css', WC_CSS + (opts.extraCss || ''));
   const manifest = ['<item id="css" href="style.css" media-type="text/css"/>', '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'];
   const spine = [];
   const cover = opts.cover;
@@ -462,11 +462,15 @@ async function wcEpub(chs, meta, store, opts) {
   }
   for (const im of store.list) { O.file('images/' + im.name, im.blob); manifest.push(`<item id="i_${im.name.replace(/\W/g, '_')}" href="images/${im.name}" media-type="${im.type}"/>`); }
   const ident = [meta.isbn && 'ISBN ' + meta.isbn, meta.doi && 'DOI ' + meta.doi].filter(Boolean).join(' · ');
-  O.file('title.xhtml', wcXhtml(meta.title, `<section class="titlepage" epub:type="titlepage"><h1>${wcEsc(meta.title)}</h1><p class="author">${wcEsc(meta.authors.join(', '))}</p>`
-    + `<p class="small">${wcEsc([meta.publisher, meta.date].filter(Boolean).join(' · '))}</p><p class="small">${wcEsc(ident)}</p>`
-    + (chs.some(c => c.pages.length) ? '<p class="small">The page markers in the text give the pages of the printed edition.</p>' : '') + '</section>', lang));
-  manifest.push('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>', '<item id="titlepage" href="title.xhtml" media-type="application/xhtml+xml"/>');
-  spine.push('titlepage', 'nav');
+  if (!opts.noTitlePage) {   // a book made from a PDF has its own title page
+    O.file('title.xhtml', wcXhtml(meta.title, `<section class="titlepage" epub:type="titlepage"><h1>${wcEsc(meta.title)}</h1><p class="author">${wcEsc(meta.authors.join(', '))}</p>`
+      + `<p class="small">${wcEsc([meta.publisher, meta.date].filter(Boolean).join(' · '))}</p><p class="small">${wcEsc(ident)}</p>`
+      + (chs.some(c => c.pages.length) ? '<p class="small">The page markers in the text give the pages of the printed edition.</p>' : '') + '</section>', lang));
+    manifest.push('<item id="titlepage" href="title.xhtml" media-type="application/xhtml+xml"/>');
+    spine.push('titlepage');
+  }
+  manifest.push('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>');
+  spine.push('nav');
   const bodyClass = opts.showPages ? '' : 'no-pagenums';
   chs.forEach((c, i) => {
     const id = 'chap' + String(i + 1).padStart(2, '0');
@@ -506,7 +510,7 @@ async function wcEpub(chs, meta, store, opts) {
     + `<dc:identifier id="bookid">${uid}</dc:identifier><dc:title>${wcEsc(meta.title)}</dc:title>${creators}<dc:language>${wcEsc(lang)}</dc:language>`
     + (meta.publisher ? `<dc:publisher>${wcEsc(meta.publisher)}</dc:publisher>` : '') + (/^\d{4}(-\d\d(-\d\d)?)?$/.test(meta.date.replace(/\//g, '-')) ? `<dc:date>${wcEsc(meta.date.replace(/\//g, '-'))}</dc:date>` : '')
     + (meta.isbn ? `<dc:source>urn:isbn:${wcEsc(meta.isbn)}</dc:source>` : '') + `<meta property="dcterms:modified">${modified}</meta>` + (cover ? '<meta name="cover" content="cover-img"/>' : '')
-    + `</metadata><manifest>${manifest.join('')}</manifest><spine toc="ncx">${spine.map(s => `<itemref idref="${s}"/>`).join('')}</spine></package>`);
+    + `</metadata><manifest>${manifest.join('')}</manifest><spine toc="ncx">${spine.map(s => `<itemref idref="${s}"${s === 'nav' && opts.noTitlePage ? ' linear="no"' : ''}/>`).join('')}</spine></package>`);
   return zip.generateAsync({ type: 'blob', mimeType: 'application/epub+zip', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
 function wcUuid(s) {   // a stable, name-based id (no crypto.subtle over plain http)

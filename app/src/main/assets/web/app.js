@@ -313,7 +313,7 @@ function header() {
   file.addEventListener('change', () => { if (file.files.length) uploadFiles([...file.files]); file.value = ''; });
   const more = menuButton('☰', [
     EMBEDDED ? null : ['Tabs', 'Several things open at once, two of them side by side', () => { localSet('ml.tabs', '1'); showWorkspace(location.hash || '#/'); }],
-    ['Convert books', 'Web pages → EPUB or PDF, or a PDF\'s page numbers into an EPUB', () => convertDialog()],
+    ['Convert books', 'Web pages → EPUB or PDF, a PDF → EPUB, or a PDF\'s page numbers into an EPUB', () => convertDialog()],
     ['Colours', 'Light, dark, or as the computer has it', () => themeDialog()],
     ['Settings', 'Search, AI, backups, notes export…', () => { location.hash = '#/settings'; }],
     ['Deleted files', 'Removed and replaced files: open, put back, or delete for good', () => { location.hash = '#/trash'; }],
@@ -3220,6 +3220,7 @@ function readerKeys(e) {
   if (e.key === 'ArrowRight' || e.key === 'PageDown') { readerOpen.next && readerOpen.next(); e.preventDefault(); }
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') { readerOpen.prev && readerOpen.prev(); e.preventDefault(); }
   if (e.key === 'Escape' && !document.querySelector('.scrim')) history.back();
+  if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey && readerOpen.pdfPeek) { e.preventDefault(); readerOpen.pdfPeek(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); if (window.paletteBook && typeof openPalette === 'function') openPalette({ book: true }); else if (readerOpen.openSearch) readerOpen.openSearch(); }
 }
 
@@ -3382,6 +3383,7 @@ async function openReader(id, params) {
   drawSide();
   const hl = +params.get('hl');
   if (hl) { const n = ctx.notes.find(x => x.id === hl); if (n && !n.file) setTimeout(() => readerOpen && readerOpen.goToNote(n), 300); }
+  if (readerOpen && ctx.pdfPeek) readerOpen.pdfPeek = ctx.pdfPeek;
   if (readerOpen) readerOpen.openSearch = () => { if (side.hidden || sideMode !== 'search') toggleSide('search'); else if (ctx.searchUi) ctx.searchUi.input.focus(); };
   // The palette searches this book; a chosen match opens the search panel with the same search, at that match.
   const findDefaults = () => ({ q: '', whole: localGet('ml.findWhole', '0') === '1', exact: localGet('ml.findExact', '0') === '1', typos: localGet('ml.findTypos', '0') === '1', hits: [], notes: [], i: -1 });
@@ -4509,8 +4511,9 @@ async function openEpub(ctx, params) {
   const isFolio = v => /^(\d{1,4}|[ivxlcdm]{1,7})$/i.test(v);
   const MONO = 'ui-monospace, "Roboto Mono", Menlo, Consolas, monospace';
   const markStyles = {
-    off: `.ml-pm { font-size: 0 !important; }`,
-    inline: `.ml-pm { font-size: 0 !important; }
+    // (a book may hide its markers with display: none; they are kept in the flow so "go to page" can find them)
+    off: `.ml-pm { font-size: 0 !important; display: inline !important; }`,
+    inline: `.ml-pm { font-size: 0 !important; display: inline !important; }
       .ml-pm::before { content: attr(data-ml-p); display: inline-block; font: 600 max(10px, .62rem)/1.3 ${MONO}; text-indent: 0; font-style: normal;
         padding: 0 .3em; margin: 0 .45em; border: 1px solid currentColor; border-radius: .3em; opacity: .55; vertical-align: .15em; white-space: nowrap; }`,
     book: `.ml-pm { font-size: 0 !important; line-height: 0 !important; padding: 0 !important; margin: 0 !important; border: 0 !important; }
@@ -4552,6 +4555,77 @@ async function openEpub(ctx, params) {
   const carryInto = si => { let l = ''; for (const p of bookPages) if (p.si < si && isFolio(p.label)) l = p.label; return l; };
   const printedEl = h('span', { class: 'muted' });
   where.after(printedEl);
+  // An EPUB made from the book's PDF (or given its printed pages): the page being read, as it looks in the PDF, a click away.
+  let pageMap = null;
+  const pdfBtn = h('button', { class: 'btn quiet rpdf', hidden: true, title: 'This page as it looks in the PDF (P)', onclick: () => pdfPeek() }, 'PDF page');
+  printedEl.after(pdfBtn);
+  api(`doc/${d.id}/pagemap`).then(m => {
+    const mine = !m.epub || !d.fileName || m.epub.name === d.fileName || m.epub.rel === d.fileName || String(m.epub.rel || '').split('/').pop() === d.fileName;
+    if (m && m.pdf && m.pdf.rel && Array.isArray(m.pages) && m.pages.some(p => p.pdfPage) && mine) { pageMap = m; pdfBtn.hidden = false; }
+  }).catch(() => {});
+  let peekPdf = null;
+  const pdfPeek = async () => {
+    if (!pageMap || document.querySelector('.pdfpeek')) return;
+    let label = '';
+    try { const st0 = (lastLoc && lastLoc.start) || {}, rg = st0.cfi ? rendition.getRange(st0.cfi) : null; label = rg ? pageLabelAt(rg.startContainer.ownerDocument, rg) : ''; } catch (_) {}
+    const withPdf = pageMap.pages.filter(p => p.pdfPage);
+    const at = withPdf.find(p => p.label === label) || withPdf[0];
+    let n = at.pdfPage;
+    const canvas = h('canvas'), info = h('span', { class: 'mono' }, '…');
+    const body = h('div', { class: 'pdfpeek-body' }, canvas);
+    const labelOf = k => { const p = withPdf.find(q => q.pdfPage === k); return p ? p.label : ''; };
+    let doc = null, busy = 0;
+    const draw = async () => {
+      const mine = ++busy;
+      info.textContent = `PDF page ${n}` + (labelOf(n) ? ` · printed page ${labelOf(n)}` : '') + (doc ? ` of ${doc.numPages}` : '');
+      if (!doc) return;
+      const page = await doc.getPage(n); if (mine !== busy) return;
+      const vp0 = page.getViewport({ scale: 1 }), dpr = window.devicePixelRatio || 1;
+      const fit = Math.min((body.clientWidth - 24) / vp0.width, (body.clientHeight - 24) / vp0.height);
+      const vp = page.getViewport({ scale: fit * dpr });
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height); canvas.style.width = Math.round(vp.width / dpr) + 'px';
+      const g = canvas.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: g, viewport: vp }).promise;
+    };
+    const go = k => { if (doc) { n = Math.max(1, Math.min(doc.numPages, k)); draw().catch(e => console.warn(e)); } };
+    const close = () => { box.remove(); window.removeEventListener('keydown', keys, true); };
+    // the place in the text where the PDF page shown begins
+    const toText = () => {
+      const p = withPdf.find(q => q.pdfPage === n) || withPdf.filter(q => q.pdfPage <= n).pop();
+      close();
+      if (!p || p === at || !p.href) return;
+      const dir = String((book.path && book.path.directory) || '/').replace(/^\//, '');
+      const href = dir && p.href.startsWith(dir) ? p.href.slice(dir.length) : p.href;
+      rendition.display(href).catch(e => console.warn(e));
+    };
+    const keys = e => {
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') { e.preventDefault(); e.stopImmediatePropagation(); close(); }
+      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); e.stopImmediatePropagation(); go(n + 1); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); e.stopImmediatePropagation(); go(n - 1); }
+    };
+    const box = h('div', { class: 'pdfpeek' },
+      h('div', { class: 'pdfpeek-bar' },
+        h('button', { class: 'btn', title: 'Back to the text where you were (Esc)', onclick: close }, '← Back to the text'),
+        h('button', { class: 'btn quiet', title: 'Previous PDF page (←)', onclick: () => go(n - 1) }, '‹'), info,
+        h('button', { class: 'btn quiet', title: 'Next PDF page (→)', onclick: () => go(n + 1) }, '›'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'btn quiet', title: 'Go on reading the text from the PDF page shown', onclick: toText }, 'Read from here in the text')),
+      body);
+    ctx.mainArea.append(box);
+    window.addEventListener('keydown', keys, true);
+    draw();
+    try {
+      if (!peekPdf) peekPdf = (async () => {
+        const r = await fetch(`/api/doc/${d.id}/files?rel=${encodeURIComponent(pageMap.pdf.rel)}`, { credentials: 'same-origin' });
+        if (!r.ok) throw new Error(`Could not fetch the PDF “${pageMap.pdf.name || pageMap.pdf.rel}” (${r.status}).`);
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+        return pdfjsLib.getDocument({ data: new Uint8Array(await r.arrayBuffer()) }).promise;
+      })();
+      doc = await peekPdf;
+      if (document.body.contains(box)) draw();
+    } catch (e) { peekPdf = null; info.textContent = e.message || String(e); }
+  };
+  ctx.pdfPeek = () => pdfPeek();
   const updateFolio = () => {
     // the printed page in the status line, whichever way the page numbers are shown
     try {
