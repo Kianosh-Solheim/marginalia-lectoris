@@ -83,7 +83,21 @@ object PiperVoices {
         }
     }
 
-    fun remove(ctx: Context, id: String) { ReadAloud.dropVoice(id); dir(ctx, id).deleteRecursively(); changes.value++ }
+    fun remove(ctx: Context, id: String) { ReadAloud.dropVoice(id); VoicePreview.stop(); dir(ctx, id).deleteRecursively(); changes.value++ }
+
+    /** Space the voice takes on the tablet, in bytes (0 when it is not there). */
+    fun bytesOnDevice(ctx: Context, id: String): Long = dir(ctx, id).walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+
+    /** A fresh engine for a downloaded voice (the caller releases it). */
+    fun newEngine(ctx: Context, id: String): com.k2fsa.sherpa.onnx.OfflineTts {
+        val d = dir(ctx, id)
+        val cfg = com.k2fsa.sherpa.onnx.OfflineTtsConfig(
+            model = com.k2fsa.sherpa.onnx.OfflineTtsModelConfig(
+                vits = com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig(model = model(ctx, id)!!.absolutePath, tokens = File(d, "tokens.txt").absolutePath, dataDir = File(d, "espeak-ng-data").absolutePath),
+                numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4), debug = false, provider = "cpu"),
+        )
+        return com.k2fsa.sherpa.onnx.OfflineTts(null, cfg)
+    }
 }
 
 /** What read-aloud leaves out (each can be turned on and off). */
@@ -230,13 +244,7 @@ object ReadAloud {
     private fun engine(ctx: Context, id: String): com.k2fsa.sherpa.onnx.OfflineTts = synchronized(this) {
         if (ttsVoice == id) tts?.let { return it }
         runCatching { tts?.release() }; tts = null
-        val d = PiperVoices.dir(ctx, id)
-        val cfg = com.k2fsa.sherpa.onnx.OfflineTtsConfig(
-            model = com.k2fsa.sherpa.onnx.OfflineTtsModelConfig(
-                vits = com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig(model = PiperVoices.model(ctx, id)!!.absolutePath, tokens = File(d, "tokens.txt").absolutePath, dataDir = File(d, "espeak-ng-data").absolutePath),
-                numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4), debug = false, provider = "cpu"),
-        )
-        com.k2fsa.sherpa.onnx.OfflineTts(null, cfg).also { tts = it; ttsVoice = id }
+        PiperVoices.newEngine(ctx, id).also { tts = it; ttsVoice = id }
     }
 
     // The run: sentences in pieces, generated ahead by one worker; generation numbers stop an old run's worker.
