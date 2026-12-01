@@ -137,6 +137,36 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _pendingHighlightRequest.value = null
     }
 
+    /** A printed page to go to once the book has opened (after switching to the other edition). */
+    private val _pendingPrintPage = MutableStateFlow<String?>(null)
+    val pendingPrintPage: StateFlow<String?> = _pendingPrintPage.asStateFlow()
+    fun clearPendingPrintPage() { _pendingPrintPage.value = null }
+
+    /**
+     * From a book's PDF to its EPUB, or back, at the same place: the other edition becomes the main file, and
+     * opens at the printed page being read (through the book's page map), or else where it was last read.
+     */
+    fun switchEdition(document: DocumentEntity, printedPage: String, pdfPage: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<android.app.Application>()
+            val fresh0 = repository.getDocumentById(document.id) ?: document
+            val map = com.example.reader.SharedNotes.load(app, fresh0)
+            val (other, kind) = com.example.reader.SharedNotes.otherEdition(fresh0, map) ?: return@launch
+            val label = printedPage.ifBlank { if (map != null && pdfPage > 0) com.example.reader.SharedNotes.labelFor(map, pdfPage).orEmpty() else "" }
+            val fresh = runCatching { com.example.reader.ItemFiles.setMain(app, fresh0, other) }.getOrElse { android.util.Log.w("Reader", "switch edition", it); return@launch }
+            _pendingHighlightRequest.value = null
+            _pendingResume.value = null
+            if (kind == "PDF") {
+                val n = map?.let { com.example.reader.SharedNotes.pdfPageFor(it, label) }
+                _pendingPrintPage.value = null
+                _activeDocument.value = if (n != null) fresh.copy(currentPage = n) else fresh
+            } else {
+                _pendingPrintPage.value = label.ifBlank { null }
+                _activeDocument.value = fresh
+            }
+        }
+    }
+
     private val _pendingResume = MutableStateFlow<ResumeTarget?>(null)
     val pendingResume: StateFlow<ResumeTarget?> = _pendingResume.asStateFlow()
 

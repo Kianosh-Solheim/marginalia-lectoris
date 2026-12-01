@@ -204,6 +204,9 @@ fun KOReaderTopBar(
     isPdfEbookMode: Boolean = false,
     pageInfoSubtitle: String = "",
     onTogglePdfEbookMode: (() -> Unit)? = null,
+    /** "PDF" or "EPUB": the book's other edition, opened at the same page. */
+    editionSwitchLabel: String? = null,
+    onSwitchEdition: (() -> Unit)? = null,
     onNavigateBack: () -> Unit,
     onOpenFileMenu: () -> Unit,
     onOpenTocMenu: () -> Unit,
@@ -243,7 +246,7 @@ fun KOReaderTopBar(
         if (onOpenAudiobook != null && !hasAudiobook) {
             more += ReaderMenuEntry(Icons.Default.Headphones, "Audiobook", "Add the audiobook’s files", false, "koreader_tab_audiobook", onOpenAudiobook)
         }
-        if (onTogglePdfEbookMode != null && isPdf) {
+        if (onTogglePdfEbookMode != null && isPdf && onSwitchEdition == null) {   // with an EPUB of the book, that is the way to read it as flowing text
             more += ReaderMenuEntry(Icons.Default.AutoStories, "Reflow", "Read the PDF as flowing text", isPdfEbookMode, "koreader_tab_pdf_ebook_mode", onTogglePdfEbookMode)
         }
         if (onOpenPdfCropMenu != null && isPdf && !isPdfEbookMode) {
@@ -266,6 +269,7 @@ fun KOReaderTopBar(
 
         // The tools used all the time: Search · Contents · Notes · Listen (and Stop rec. while recording).
         val strip = mutableListOf<Triple<String, Pair<Boolean, String>, () -> Unit>>()
+        if (onSwitchEdition != null && editionSwitchLabel != null) strip += Triple("→ $editionSwitchLabel", false to "koreader_tab_edition", onSwitchEdition)
         if (onOpenSearch != null) strip += Triple("Search", false to "koreader_tab_search", onOpenSearch)
         strip += Triple("Contents", false to "koreader_tab_toc", onOpenTocMenu)
         strip += Triple(if (highlightsCount > 0) "Notes ${if (highlightsCount > 99) "99+" else highlightsCount}" else "Notes", false to "koreader_tab_annotations", onOpenAnnotationsMenu)

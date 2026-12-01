@@ -141,7 +141,14 @@ async function pgReadPdf(data, opts, progress) {
   }
   await pdf.destroy();
 
-  // running heads and feet: lines at the top or bottom that come back, numbers aside, on many pages
+  pgRunning(pages);
+  const source = pgLabelPages(pages, labels, opts);
+  return { pages, source, textPages: pages.filter(p => p.words.length > 5).length, ocrPages: pages.filter(p => p.ocr).length };
+}
+
+/** Running heads and feet (lines at the top or bottom that come back, numbers aside, on many pages) are
+   left out of each page's body; the numbers among them are kept as the page's folios. Needs p.lines (text, zone). */
+function pgRunning(pages) {
   const shape = t => t.toLowerCase().replace(/[0-9]+/g, '#').replace(/\b[ivxlcdm]{1,7}\b/g, '#').trim();
   const seen = new Map();
   pages.forEach(p => p.lines.forEach(ln => { if (ln.zone) { const k = ln.zone + '|' + shape(ln.text); seen.set(k, (seen.get(k) || 0) + 1); } }));
@@ -151,10 +158,10 @@ async function pgReadPdf(data, opts, progress) {
     p.body = p.lines.filter(ln => {
       if (!ln.zone) return true;
       const bare = /^\s*(\d{1,4}|[ivxlcdm]{1,7})\s*$/i.test(ln.text);
-      const running = bare || (seen.get(ln.zone + '|' + shape(ln.text)) || 0) >= often;
+      const running = bare || ln.running || (seen.get(ln.zone + '|' + shape(ln.text)) || 0) >= often;
       if (!running) return true;
       const m = /^\s*(\d{1,4}|[ivxlcdm]{1,7})\b|\b(\d{1,4}|[ivxlcdm]{1,7})\s*$/i.exec(ln.text);
-      if (m) p.folios.push(m[1] || m[2]);
+      if (m) { if (bare) p.folios.unshift(m[1] || m[2]); else p.folios.push(m[1] || m[2]); }   // a number standing alone is the surest
       return false;
     });
     // words, joining a word broken over two lines with a hyphen
@@ -166,8 +173,10 @@ async function pgReadPdf(data, opts, progress) {
     });
     p.words = (text.match(PG_TOKEN) || []).map(pgWord).filter(Boolean);
   });
+}
 
-  // the printed page of each PDF page
+/** The printed page of each PDF page → p.label; returns where the numbers came from. Needs p.n, p.folios, p.pdfLabel. */
+function pgLabelPages(pages, labels, opts) {
   let source = '';
   const given = opts.pdfPage && opts.printedPage;
   if (given) {
@@ -217,7 +226,7 @@ async function pgReadPdf(data, opts, progress) {
       source = 'from the PDF\'s own page numbers (no printed ones were found)';
     }
   }
-  return { pages, source, textPages: pages.filter(p => p.words.length > 5).length, ocrPages: pages.filter(p => p.ocr).length };
+  return source;
 }
 
 // ------------------------------------------------------------------ the EPUB
@@ -610,7 +619,7 @@ async function pgPaginate(pdfData, epubData, opts, progress = () => {}) {
 /** The two kinds of conversion, as tabs at the top of either dialog. */
 function convertTabs(active, close) {
   const tab = (key, label, open) => h('button', { class: 'chip' + (active === key ? ' on' : ''), onclick: () => { if (active !== key) { close(); open(); } } }, label);
-  return h('div', { class: 'wc-tabs' }, tab('web', 'Web pages → EPUB or PDF', () => convertDialog()), tab('pages', 'Page numbers from a PDF → EPUB', () => paginateDialog()));
+  return h('div', { class: 'wc-tabs' }, tab('web', 'Web pages → EPUB or PDF', () => convertDialog()), tab('pdf', 'A PDF → EPUB (workshop)', () => { location.hash = '#/workshop'; }), tab('pages', 'Page numbers from a PDF → EPUB', () => paginateDialog()));
 }
 
 function paginateDialog() {

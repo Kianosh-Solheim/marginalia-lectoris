@@ -228,6 +228,7 @@ function route() {
   if (parts[0] === 'notes') { state.tab = 'notes'; return showNotes(parts); }
   if (parts[0] === 'settings') { state.tab = 'settings'; return showSettings(); }
   if (parts[0] === 'trash') { state.tab = 'trash'; return showTrash(); }
+  if (parts[0] === 'workshop') return showWorkshop(params);
   if (parts[0] === 'presentations') { state.tab = 'presentations'; return showPresentations(); }
   if (parts[0] === 'zotero') { state.tab = 'zotero'; return showZotero(); }
   if (parts[0] === 'search') { state.tab = 'search'; return showTextSearch(params); }
@@ -314,6 +315,7 @@ function header() {
   const more = menuButton('☰', [
     EMBEDDED ? null : ['Tabs', 'Several things open at once, two of them side by side', () => { localSet('ml.tabs', '1'); showWorkspace(location.hash || '#/'); }],
     ['Convert books', 'Web pages → EPUB or PDF, or a PDF\'s page numbers into an EPUB', () => convertDialog()],
+    ['Book workshop', 'A PDF → an EPUB, side by side: check it, edit it, save it beside the PDF', () => { location.hash = '#/workshop'; }],
     ['Colours', 'Light, dark, or as the computer has it', () => themeDialog()],
     ['Settings', 'Search, AI, backups, notes export…', () => { location.hash = '#/settings'; }],
     ['Deleted files', 'Removed and replaced files: open, put back, or delete for good', () => { location.hash = '#/trash'; }],
@@ -385,6 +387,43 @@ function pickItemFiles(d, done) {
   const inp = h('input', { type: 'file', multiple: true, style: { display: 'none' } });
   inp.addEventListener('change', () => { const fs = [...inp.files]; inp.remove(); if (fs.length) uploadItemFiles(d, fs, done); });
   document.body.append(inp); inp.click();
+}
+
+/** A book's two editions, its PDF and its EPUB, through its page map: the other one (when it is there) and,
+   for a note made in it, where the note stands in the one open now ({ pdfPage } in the PDF, { file } in the EPUB). */
+function sharedEditions(d, map) {
+  const base = s => String(s || '').split('#')[0].split('/').pop();
+  const none = { other: null, place: () => null };
+  if (!map || !map.pdf || !map.epub || !Array.isArray(map.pages)) return none;
+  const pdf = base(map.pdf.name || map.pdf.rel), epub = base(map.epub.name || map.epub.rel), here = base(d.fileName);
+  if (here !== pdf && here !== epub) return none;
+  const first = l => String(l || '').trim().replace(/^pp?\.\s*/, '').split(/[–,-]/)[0].trim();
+  const place = n => {
+    if (!n || !n.file || n.file === here || (n.file !== pdf && n.file !== epub)) return null;
+    if (here === epub) {
+      const p = map.pages.filter(x => x.pdfPage && x.pdfPage <= n.pageNumber && x.href).sort((a, b) => a.pdfPage - b.pdfPage).pop();
+      return p ? { file: base(p.href), label: p.label } : null;
+    }
+    const l = first(n.printedPageLabel || n.pageEquivalent);
+    const p = l && map.pages.find(x => String(x.label) === l && x.pdfPage);
+    return p ? { pdfPage: p.pdfPage } : null;
+  };
+  return { other: { file: here === pdf ? epub : pdf, kind: here === pdf ? 'EPUB' : 'PDF' }, place };
+}
+/** To the book's other edition, at the same printed page. */
+async function switchEdition(ctx, place) {
+  const d = ctx.d, o = ctx.otherEdition; if (!o) return;
+  const map = ctx.pageMap || { pages: [] };
+  let printed = place.printed || '';
+  if (!printed && place.pdfPage) { const p = map.pages.filter(x => x.pdfPage && x.pdfPage <= place.pdfPage).sort((a, b) => a.pdfPage - b.pdfPage).pop(); if (p) printed = String(p.label); }
+  try {
+    await api(`doc/${d.id}/files`, { method: 'POST', json: { op: 'main', rel: o.file } });
+    let q = '';
+    if (o.kind === 'PDF') { const p = map.pages.find(x => String(x.label) === printed && x.pdfPage); q = p ? `?page=${p.pdfPage}` : printed ? `?pp=${encodeURIComponent(printed)}` : ''; }
+    else if (printed) q = `?pp=${encodeURIComponent(printed)}`;
+    const target = `#/read/${d.id}${q}`;
+    if (location.hash === target) route(); else location.replace(target);
+  } catch (e) { fail(e); }
 }
 
 /** A note made in another file of the item: make that file the main one, then open the note. */
@@ -3220,6 +3259,7 @@ function readerKeys(e) {
   if (e.key === 'ArrowRight' || e.key === 'PageDown') { readerOpen.next && readerOpen.next(); e.preventDefault(); }
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') { readerOpen.prev && readerOpen.prev(); e.preventDefault(); }
   if (e.key === 'Escape' && !document.querySelector('.scrim')) history.back();
+  if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey && readerOpen.pdfPeek) { e.preventDefault(); readerOpen.pdfPeek(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); if (window.paletteBook && typeof openPalette === 'function') openPalette({ book: true }); else if (readerOpen.openSearch) readerOpen.openSearch(); }
 }
 
@@ -3272,8 +3312,12 @@ async function openReader(id, params) {
   }
   document.title = d.title + ' · Marginalia Lectoris';
 
+  // The book's other edition (its PDF and its EPUB): the notes of both, and a button from one to the other.
+  let pageMap = null;
+  try { pageMap = await api(`doc/${d.id}/pagemap`); } catch (_) {}
+  const ed = sharedEditions(d, pageMap);
   const ctx = {
-    d, side, mainArea, status, zoomBox, placeS, nav,
+    d, side, mainArea, status, zoomBox, placeS, nav, pageMap, shared: ed.place, otherEdition: ed.other,
     notes: (d.highlightList || []).slice(),
     tocItems: [],
     sideMode: () => sideMode,
@@ -3282,6 +3326,7 @@ async function openReader(id, params) {
   // "Book": what belongs to the book itself rather than to how it is shown.
   const bookItems = [
     isPdf(d) ? ['Page numbers…', 'Say which printed page a PDF page is; the rest follows', () => { if (ctx.pageNumbers) ctx.pageNumbers(); else toast('The book is still opening'); }] : null,
+    isPdf(d) ? ['Make an EPUB of it…', 'In the book workshop: the PDF beside the EPUB made from it, to check, edit and save as another edition', () => { location.hash = `#/workshop?doc=${d.id}`; }] : null,
     ['Book page', 'Details, chapters and authors, files, citation', () => { location.hash = `#/book/${nav ? nav.id : d.id}`; }],
     ['Its notes', 'This book in the Notes view: overview page, links, export', () => { location.hash = `#/notes/b/${d.id}`; }],
     EMBEDDED ? ['Notes view to the side', 'Open this book’s notes in the other pane', () => parent.postMessage({ ml: 'open', hash: `#/notes/b/${d.id}`, side: true }, location.origin)] : null,
@@ -3338,11 +3383,12 @@ async function openReader(id, params) {
       };
       jump.oninput = () => { ctx.noteJump = jump.value; side.querySelectorAll('.nitem').forEach(el => { el.hidden = !matches(el._note); }); };
       ctx.notes.slice().sort((a, b) => a.pageNumber - b.pageNumber).forEach(n => {
-        const ni = h('div', { class: 'nitem' + (n.file ? ' otherfile' : ''), draggable: 'true', title: n.file ? `Made in ${n.file}: opens that file` : 'Click to go there · drag into a writing document to quote or cite it', onclick: () => n.file ? openNoteInFile(d, n) : readerOpen && readerOpen.goToNote(n) },
+        const away = n.file && !ctx.shared(n);   // made in another file that is not an edition of this one
+        const ni = h('div', { class: 'nitem' + (away ? ' otherfile' : ''), draggable: 'true', title: away ? `Made in ${n.file}: opens that file` : 'Click to go there · drag into a writing document to quote or cite it', onclick: () => away ? openNoteInFile(d, n) : readerOpen && readerOpen.goToNote(n) },
           n.title ? h('div', { class: 'ntitle' }, n.title) : null,
           h('div', { class: 'q', style: { borderLeftColor: n.colorHex || '#E4E4E7' } }, n.highlightedText),
           n.userNotes ? h('div', { style: { fontSize: '13px', marginTop: '3px', whiteSpace: 'pre-wrap' } }, n.userNotes.length > 220 ? n.userNotes.slice(0, 220) + '…' : n.userNotes) : null,
-          h('div', { class: 'w' }, noteLocus(n, d), n.file ? h('span', { class: 'nfile' }, ' · in ' + n.file) : null, ' · ', h('a', { href: 'javascript:void 0', onclick: e => { e.stopPropagation(); editNote(n, () => { ctx.refreshNotes(); }); } }, 'edit')));
+          h('div', { class: 'w' }, noteLocus(n, d), n.file ? h('span', { class: 'nfile' }, away ? ' · in ' + n.file : ' · made in the ' + (/\.pdf$/i.test(n.file) ? 'PDF' : 'EPUB')) : null, ' · ', h('a', { href: 'javascript:void 0', onclick: e => { e.stopPropagation(); editNote(n, () => { ctx.refreshNotes(); }); } }, 'edit')));
         onContext(ni, () => noteMenu(n, d, () => ctx.refreshNotes(), () => readerOpen && readerOpen.goToNote(n)));
         noteDragData(ni, n);
         ni._note = n; ni.hidden = !matches(n);
@@ -3381,7 +3427,14 @@ async function openReader(id, params) {
   if (readerOpen && readerOpen.audioMark && typeof abReaderAttach === 'function') abReaderAttach(ctx, readerOpen, d, bar, readerRoot).catch(console.warn);
   drawSide();
   const hl = +params.get('hl');
-  if (hl) { const n = ctx.notes.find(x => x.id === hl); if (n && !n.file) setTimeout(() => readerOpen && readerOpen.goToNote(n), 300); }
+  if (hl) { const n = ctx.notes.find(x => x.id === hl); if (n && (!n.file || ctx.shared(n))) setTimeout(() => readerOpen && readerOpen.goToNote(n), 300); }
+  // the other edition, at the same page
+  if (ctx.otherEdition && readerOpen && readerOpen.place) {
+    const sw = h('button', { class: 'btn', title: `Read this page in the book's ${ctx.otherEdition.kind} (the other edition; your notes are in both)`, onclick: () => switchEdition(ctx, readerOpen.place()) }, '→ ' + ctx.otherEdition.kind);
+    bar.insertBefore(sw, bar.querySelector('.rsep'));
+    window.paletteContext = (window.paletteContext || []).concat([[`Switch to the ${ctx.otherEdition.kind}`, 'Reader', () => switchEdition(ctx, readerOpen.place()), 'edition pdf epub other switch']]);
+  }
+  if (readerOpen && ctx.pdfPeek) readerOpen.pdfPeek = ctx.pdfPeek;
   if (readerOpen) readerOpen.openSearch = () => { if (side.hidden || sideMode !== 'search') toggleSide('search'); else if (ctx.searchUi) ctx.searchUi.input.focus(); };
   // The palette searches this book; a chosen match opens the search panel with the same search, at that match.
   const findDefaults = () => ({ q: '', whole: localGet('ml.findWhole', '0') === '1', exact: localGet('ml.findExact', '0') === '1', typos: localGet('ml.findTypos', '0') === '1', hits: [], notes: [], i: -1 });
@@ -3922,13 +3975,14 @@ async function openPdf(ctx, params) {
     // (Notes made in another file of the item are not drawn here.)
     // A quotation that runs over a page break is drawn on every page it reaches.
     const lastPage = x => { const m = /[–-]\s*(\d+)\s*$/.exec(x.pdfPages || ''); return m ? +m[1] : (x.printedPageLabel && /[–-]/.test(x.printedPageLabel) ? x.pageNumber + 1 : x.pageNumber); };
-    const notes = ctx.notes.filter(x => !x.file && (x.pageNumber === i || (x.pageNumber < i && i <= lastPage(x))));
+    const pageOf = x => x.file ? ((ctx.shared(x) || {}).pdfPage || 0) : x.pageNumber;   // a note of the EPUB: on the PDF page of its printed page
+    const notes = ctx.notes.filter(x => { const p0 = pageOf(x); if (!p0) return false; const last = x.file ? p0 + (x.highlightedText.length > 24 ? 1 : 0) : lastPage(x); return p0 === i || (p0 < i && i <= last); });
     if (!notes.length) return;
     let flat = ''; const owner = [];
     el._text.strs.forEach((str, k) => { for (const ch of str.toLowerCase()) { if (LETTER.test(ch)) { flat += ch; owner.push(k); } } });
     const base = el.getBoundingClientRect();
     notes.forEach(note => {
-      const span = findLoose(flat, note.highlightedText, note.pageNumber !== i);
+      const span = findLoose(flat, note.highlightedText, pageOf(note) !== i);
       if (!span) return;
       const [start, end] = span;
       const ks = new Set(); for (let p = start; p < end && p < owner.length; p++) ks.add(owner[p]);
@@ -4174,12 +4228,14 @@ async function openPdf(ctx, params) {
     smaller: () => setZoom(Math.max(0.4, +(scale() - 0.15).toFixed(2))),
     next: () => goPage(current + 1, true),
     prev: () => goPage(current - 1, true),
+    place: () => ({ pdfPage: current, printed: (labels && labels[current - 1]) || '' }),
     goToNote: note => {
       focusNote = note.id;
-      goPage(note.pageNumber, true);
+      const pn = note.file ? ((ctx.shared(note) || {}).pdfPage || note.pageNumber) : note.pageNumber;
+      goPage(pn, true);
       // Already drawn: mark it now; otherwise when the page is drawn.
-      const el = pages[note.pageNumber - 1];
-      setTimeout(() => { if (focusNote === note.id && el) { paintHighlights(note.pageNumber); } }, 500);
+      const el = pages[pn - 1];
+      setTimeout(() => { if (focusNote === note.id && el) { paintHighlights(pn); } }, 500);
       setTimeout(() => { if (focusNote === note.id) focusNote = null; }, 8000);
     },
     goToHit: (hit, q, whole) => {
@@ -4388,7 +4444,8 @@ async function openEpub(ctx, params) {
     try { r.setEnd(node, off); } catch (_) { return 0; }
     return r.toString().length;
   }
-  const PAGE_MARKS = '[epub\\:type~="pagebreak"], [role="doc-pagebreak"], span[id^="page"], a[id^="page"], span[id^="pg"], [class*="pagebreak"], [class*="pagenum"]';
+  // (the page itself is never a marker: an EPUB made here had body class "no-pagenums")
+  const PAGE_MARKS = '[epub\\:type~="pagebreak"], [role="doc-pagebreak"], span[id^="page"], a[id^="page"], span[id^="pg"], :not(html):not(body)[class*="pagebreak"], :not(html):not(body)[class*="pagenum"]';
   const markLabel = m => {
     const t = (m.getAttribute('title') || m.getAttribute('aria-label') || m.textContent || m.id || '').trim();
     const v = t.replace(/^(page|side|pg|p\.?|s\.?)\s*/i, '').trim();
@@ -4446,7 +4503,19 @@ async function openEpub(ctx, params) {
     const sectionHref = contents.section ? contents.section.href : '';
     const res = resourceFor(sectionHref);
     ctx.notes.forEach(note => {
-      if (note.file) return;   // made in another file of the item
+      const sh = note.file ? ctx.shared(note) : null;
+      if (note.file && !sh) return;   // made in another file of the item (not an edition of this one)
+      if (sh) {   // made in the PDF: in the chapter file its page begins in, found by its words
+        if (painted.has(note.id)) return;
+        let file = sectionHref; if (!file) { try { const sp = book.spine.get(contents.sectionIndex); file = sp ? sp.href : ''; } catch (_) {} }
+        if (String(file).split('#')[0].split('/').pop() !== sh.file) return;
+        const range = rangeForText(doc, note.highlightedText); if (!range) return;
+        let cfi = null; try { cfi = contents.cfiFromRange(range); } catch (_) {}
+        if (!cfi) return;
+        painted.set(note.id, cfi);
+        rendition.annotations.highlight(cfi, { id: note.id }, () => { const nn = ctx.notes.find(x => x.id === note.id); if (nn) editNote(nn, () => ctx.refreshNotes()); }, 'ml-hl', hlStyle(note.colorHex));
+        return;
+      }
       if (painted.has(note.id)) return;
       if (res && (note.pageNumber < res.first || note.pageNumber >= res.first + res.count)) {
         // Not in this chapter by position; still try the text when the chapter title matches.
@@ -4509,8 +4578,9 @@ async function openEpub(ctx, params) {
   const isFolio = v => /^(\d{1,4}|[ivxlcdm]{1,7})$/i.test(v);
   const MONO = 'ui-monospace, "Roboto Mono", Menlo, Consolas, monospace';
   const markStyles = {
-    off: `.ml-pm { font-size: 0 !important; }`,
-    inline: `.ml-pm { font-size: 0 !important; }
+    // (a book may hide its markers with display: none; they are kept in the flow so "go to page" can find them)
+    off: `.ml-pm { font-size: 0 !important; display: inline !important; }`,
+    inline: `.ml-pm { font-size: 0 !important; display: inline !important; }
       .ml-pm::before { content: attr(data-ml-p); display: inline-block; font: 600 max(10px, .62rem)/1.3 ${MONO}; text-indent: 0; font-style: normal;
         padding: 0 .3em; margin: 0 .45em; border: 1px solid currentColor; border-radius: .3em; opacity: .55; vertical-align: .15em; white-space: nowrap; }`,
     book: `.ml-pm { font-size: 0 !important; line-height: 0 !important; padding: 0 !important; margin: 0 !important; border: 0 !important; }
@@ -4552,6 +4622,77 @@ async function openEpub(ctx, params) {
   const carryInto = si => { let l = ''; for (const p of bookPages) if (p.si < si && isFolio(p.label)) l = p.label; return l; };
   const printedEl = h('span', { class: 'muted' });
   where.after(printedEl);
+  // An EPUB made from the book's PDF (or given its printed pages): the page being read, as it looks in the PDF, a click away.
+  let pageMap = null;
+  const pdfBtn = h('button', { class: 'btn quiet rpdf', hidden: true, title: 'This page as it looks in the PDF (P)', onclick: () => pdfPeek() }, 'PDF page');
+  printedEl.after(pdfBtn);
+  api(`doc/${d.id}/pagemap`).then(m => {
+    const mine = !m.epub || !d.fileName || m.epub.name === d.fileName || m.epub.rel === d.fileName || String(m.epub.rel || '').split('/').pop() === d.fileName;
+    if (m && m.pdf && m.pdf.rel && Array.isArray(m.pages) && m.pages.some(p => p.pdfPage) && mine) { pageMap = m; pdfBtn.hidden = false; }
+  }).catch(() => {});
+  let peekPdf = null;
+  const pdfPeek = async () => {
+    if (!pageMap || document.querySelector('.pdfpeek')) return;
+    let label = '';
+    try { const st0 = (lastLoc && lastLoc.start) || {}, rg = st0.cfi ? rendition.getRange(st0.cfi) : null; label = rg ? pageLabelAt(rg.startContainer.ownerDocument, rg) : ''; } catch (_) {}
+    const withPdf = pageMap.pages.filter(p => p.pdfPage);
+    const at = withPdf.find(p => p.label === label) || withPdf[0];
+    let n = at.pdfPage;
+    const canvas = h('canvas'), info = h('span', { class: 'mono' }, '…');
+    const body = h('div', { class: 'pdfpeek-body' }, canvas);
+    const labelOf = k => { const p = withPdf.find(q => q.pdfPage === k); return p ? p.label : ''; };
+    let doc = null, busy = 0;
+    const draw = async () => {
+      const mine = ++busy;
+      info.textContent = `PDF page ${n}` + (labelOf(n) ? ` · printed page ${labelOf(n)}` : '') + (doc ? ` of ${doc.numPages}` : '');
+      if (!doc) return;
+      const page = await doc.getPage(n); if (mine !== busy) return;
+      const vp0 = page.getViewport({ scale: 1 }), dpr = window.devicePixelRatio || 1;
+      const fit = Math.min((body.clientWidth - 24) / vp0.width, (body.clientHeight - 24) / vp0.height);
+      const vp = page.getViewport({ scale: fit * dpr });
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height); canvas.style.width = Math.round(vp.width / dpr) + 'px';
+      const g = canvas.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: g, viewport: vp }).promise;
+    };
+    const go = k => { if (doc) { n = Math.max(1, Math.min(doc.numPages, k)); draw().catch(e => console.warn(e)); } };
+    const close = () => { box.remove(); window.removeEventListener('keydown', keys, true); };
+    // the place in the text where the PDF page shown begins
+    const toText = () => {
+      const p = withPdf.find(q => q.pdfPage === n) || withPdf.filter(q => q.pdfPage <= n).pop();
+      close();
+      if (!p || p === at || !p.href) return;
+      const dir = String((book.path && book.path.directory) || '/').replace(/^\//, '');
+      const href = dir && p.href.startsWith(dir) ? p.href.slice(dir.length) : p.href;
+      rendition.display(href).catch(e => console.warn(e));
+    };
+    const keys = e => {
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') { e.preventDefault(); e.stopImmediatePropagation(); close(); }
+      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); e.stopImmediatePropagation(); go(n + 1); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); e.stopImmediatePropagation(); go(n - 1); }
+    };
+    const box = h('div', { class: 'pdfpeek' },
+      h('div', { class: 'pdfpeek-bar' },
+        h('button', { class: 'btn', title: 'Back to the text where you were (Esc)', onclick: close }, '← Back to the text'),
+        h('button', { class: 'btn quiet', title: 'Previous PDF page (←)', onclick: () => go(n - 1) }, '‹'), info,
+        h('button', { class: 'btn quiet', title: 'Next PDF page (→)', onclick: () => go(n + 1) }, '›'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'btn quiet', title: 'Go on reading the text from the PDF page shown', onclick: toText }, 'Read from here in the text')),
+      body);
+    ctx.mainArea.append(box);
+    window.addEventListener('keydown', keys, true);
+    draw();
+    try {
+      if (!peekPdf) peekPdf = (async () => {
+        const r = await fetch(`/api/doc/${d.id}/files?rel=${encodeURIComponent(pageMap.pdf.rel)}`, { credentials: 'same-origin' });
+        if (!r.ok) throw new Error(`Could not fetch the PDF “${pageMap.pdf.name || pageMap.pdf.rel}” (${r.status}).`);
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+        return pdfjsLib.getDocument({ data: new Uint8Array(await r.arrayBuffer()) }).promise;
+      })();
+      doc = await peekPdf;
+      if (document.body.contains(box)) draw();
+    } catch (e) { peekPdf = null; info.textContent = e.message || String(e); }
+  };
+  ctx.pdfPeek = () => pdfPeek();
   const updateFolio = () => {
     // the printed page in the status line, whichever way the page numbers are shown
     try {
@@ -4684,6 +4825,16 @@ async function openEpub(ctx, params) {
   const target = async () => {
     const pos = +params.get('pos');
     const hrefParam = params.get('href');
+    // a printed page (coming from the book's PDF): its page marker
+    const pp = params.get('pp');
+    if (pp) {
+      const m = ctx.pageMap && (ctx.pageMap.pages || []).find(x => String(x.label) === pp && x.href);
+      const [file, frag] = m ? m.href.split('#') : [];
+      const sp = file && (book.spine.spineItems || []).find(x => x.href.split('/').pop() === file.split('/').pop());
+      if (sp) return { href: sp.href + (frag ? '#' + frag : '') };
+      const pl = ((book.navigation && book.navigation.pageList) || []).find(x => String(x.label || x.pageLabel || x.page || '').trim() === pp);
+      if (pl && pl.href) return { href: pl.href };
+    }
     if (hrefParam) { const r = resourceFor(hrefParam); const sh = r && spineHrefFor(r); return { href: sh || hrefParam, progression: 0 }; }
     if (pos) return locatePos(pos);
     const saved = localGet('ml.epubLoc.' + d.id, '');
@@ -4744,8 +4895,15 @@ async function openEpub(ctx, params) {
     },
     audioHere: () => { const st = (lastLoc && lastLoc.start) || {}; const disp = st.displayed || {}; return { href: String(st.href || '').split('/').pop(), progression: disp.total ? Math.max(0, disp.page - 1) / disp.total : 0 }; },
     clearFind: () => { if (findCfi) { try { rendition.annotations.remove(findCfi, 'highlight'); } catch (_) {} findCfi = null; } },
+    place: () => {
+      let printed = '';
+      try { const st0 = (lastLoc && lastLoc.start) || {}, rg = st0.cfi ? rendition.getRange(st0.cfi) : null; printed = rg ? pageLabelAt(rg.startContainer.ownerDocument, rg) : ''; } catch (_) {}
+      return { printed, pdfPage: 0 };
+    },
     goToNote: async note => {
       let cfi = painted.get(note.id);
+      const sh = note.file ? ctx.shared(note) : null;
+      if (!cfi && sh) { const sp = (book.spine.spineItems || []).find(x => x.href.split('/').pop() === sh.file); if (sp) { await rendition.display(sp.href); await new Promise(r => setTimeout(r, 400)); cfi = painted.get(note.id); } if (!cfi) return; }
       if (!cfi) {
         await goTo(locatePos(note.pageNumber));
         // Drawn once its chapter is shown.
