@@ -31,6 +31,7 @@ async function showWorkshop(params) {
   const opts = {
     showPages: localGet('ml.pg.show', '0') === '1', label: localGet('ml.wc.label', 'p. '),
     makeMain: false, download: localGet('ml.wc.dl', '0') === '1', toLibrary: true, pdfPage: '', printedPage: '',
+    ocr: true, ocrLangs: localGet('ml.ws.ocr', 'nor+eng').split('+'),
   };
   const S = wsState = { src: null, doc: null, st: null, chapters: null, images: null, rules: [], n: 1, mode: 'read', dirty: false, stop: { stop: false } };
   const main = h('main', { class: 'wspage' });
@@ -63,6 +64,25 @@ async function showWorkshop(params) {
   const pageBox = h('div', { class: 'ws-pagebox' }, canvas, overlay);
   const pdfScroll = h('div', { class: 'ws-pdf' }, pageBox);
   const hint = h('div', { class: 'ws-hint muted' });
+  // how the page shown comes into the EPUB
+  const pageModeBox = h('div', { class: 'ws-pagemode' });
+  function drawPageMode() {
+    clear(pageModeBox);
+    if (!S.doc) return;
+    const pg = S.doc.pages[S.n - 1], now = S.doc.pageMode.get(S.n);
+    const set = mode => {
+      S.rules = S.rules.filter(r => !(r.kind === 'pagemode' && r.page === S.n));
+      const dflt = pg.ocr ? 'words' : pg.scan ? 'picture' : 'text';
+      if (mode !== dflt) S.rules.push({ kind: 'pagemode', page: S.n, mode });
+      convert();
+    };
+    const chip = (mode, label, tip) => h('button', { class: 'chip' + (now === mode ? ' on' : ''), title: tip, onclick: () => { if (now !== mode) set(mode); } }, label);
+    pageModeBox.append(h('span', { class: 'muted' }, 'This page as'),
+      chip('text', 'Text', pg.ocr ? 'The recognised text, as ordinary text (it may have reading mistakes)' : 'The page\'s text, reflowed'),
+      pg.ocr ? chip('words', 'Word images', 'Each word cut out of the scan and reflowed: the print as it is, with the recognised text hidden underneath for search and notes') : null,
+      chip('picture', 'Picture', 'The whole page as one picture (for a map, a table or a page that does not reflow well)'),
+      pg.ocr ? h('span', { class: 'muted ws-scanned' }, '· scanned page') : null);
+  }
   const left = h('div', { class: 'ws-left' },
     h('div', { class: 'ws-bar' },
       h('button', { class: 'btn quiet', title: 'Previous PDF page', onclick: () => go(S.n - 1, true) }, '‹'), pageInfo,
@@ -70,7 +90,7 @@ async function showWorkshop(params) {
       h('span', { class: 'spacer' }),
       modeBtn('folio', 'Show the page number', 'Click the printed page number on a left-hand page and on a right-hand page; it is looked for in the same place on every page'),
       modeBtn('drop', 'Leave out a line', 'Click a running head, a stamp ("Downloaded from …") or anything else that is not part of the text')),
-    hint, rulesBar, pdfScroll);
+    pageModeBox, hint, rulesBar, pdfScroll);
 
   // ---- right: the EPUB, editable
   const frame = h('iframe', { class: 'ws-frame', title: 'The EPUB' });
@@ -163,12 +183,14 @@ async function showWorkshop(params) {
   function drawEditor() {
     const imgUrl = new Map((S.images || []).map(im => [im.name, im.url]));
     const body = S.chapters.map((c, i) => `<section class="ws-ch" data-ch="${i}" contenteditable="true" spellcheck="false">${c.html}</section>`).join('');
-    frame.srcdoc = `<!doctype html><html lang="${peLanguage(S.doc)}"><head><meta charset="utf-8"><style>${WC_CSS}${PE_CSS}${WS_CSS}</style></head><body>${body}</body></html>`;
+    const scanCss = peScanCss(S.images || [], im => im.url);
+    frame.srcdoc = `<!doctype html><html lang="${peLanguage(S.doc)}"><head><meta charset="utf-8"><style>${WC_CSS}${PE_CSS}${WS_CSS}${scanCss}</style></head><body>${body}</body></html>`;
     clear(chapSel).append(...S.chapters.map((c, i) => h('option', { value: i }, (c.title || `Part ${i + 1}`) + (c.pageList.length ? ` (p. ${c.pageList[0][0]})` : ''))));
     frame.onload = () => {
       const d = frame.contentDocument; if (!d) return;
       d.querySelectorAll('img').forEach(im => { const n = (im.getAttribute('src') || '').split('/').pop(); if (imgUrl.has(n)) { im.setAttribute('data-src', im.getAttribute('src')); im.src = imgUrl.get(n); } });
       d.querySelectorAll('.pagenum').forEach(m => { m.setAttribute('contenteditable', 'false'); m.setAttribute('draggable', 'true'); });
+      d.querySelectorAll('span.ow').forEach(x => x.setAttribute('contenteditable', 'false'));   // a scanned word is a picture: it can be deleted or moved, not typed into
       d.querySelectorAll('section.endnotes, aside.note a.note-label').forEach(x => x.setAttribute('contenteditable', 'false'));
       let dragged = null;
       d.addEventListener('dragstart', e => { const m = e.target.closest && e.target.closest('.pagenum'); if (!m) { dragged = null; return; } dragged = m; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); });
@@ -238,6 +260,7 @@ async function showWorkshop(params) {
     S.n = Math.max(1, Math.min(S.doc.pages.length, n));
     const pg = S.doc.pages[S.n - 1];
     pageInfo.textContent = `PDF page ${S.n} of ${S.doc.pages.length}` + (pg.label ? ` · printed ${pg.label}` : '');
+    drawPageMode();
     showHere(scrollEpub);
     const mine = ++drawing;
     const page = await S.doc.pdf.getPage(S.n); if (mine !== drawing) return;
@@ -302,7 +325,9 @@ async function showWorkshop(params) {
   function drawRules() {
     clear(rulesBar);
     S.rules.forEach((r, i) => rulesBar.append(h('span', { class: 'chip on ws-rule' },
-      r.kind === 'folio' ? `Page number on ${r.parity ? 'odd' : 'even'} PDF pages (shown on p. ${r.num})` : `Left out: “${r.text.slice(0, 40)}${r.text.length > 40 ? '…' : ''}”${r.scope === 'page' ? ` on PDF page ${r.page}` : ''}`,
+      r.kind === 'folio' ? `Page number on ${r.parity ? 'odd' : 'even'} PDF pages (shown on p. ${r.num})`
+        : r.kind === 'pagemode' ? `PDF page ${r.page} as ${{ text: 'text', words: 'word images', picture: 'a picture' }[r.mode]}`
+        : `Left out: “${r.text.slice(0, 40)}${r.text.length > 40 ? '…' : ''}”${r.scope === 'page' ? ` on PDF page ${r.page}` : ''}`,
       h('button', { title: 'Take this back', onclick: () => { S.rules.splice(i, 1); convert(); } }, '×'))));
     rulesBar.hidden = !S.rules.length;
   }
@@ -338,7 +363,7 @@ async function showWorkshop(params) {
       const swap = (sel, tag) => c.querySelectorAll(sel).forEach(x => { const y = d.createElement(tag); y.append(...x.childNodes); x.replaceWith(y); });
       swap('i', 'em'); swap('b', 'strong');
       c.querySelectorAll('span[style]:not([class]):not([id]), font').forEach(x => x.replaceWith(...x.childNodes));   // what the editor put in, not the book's own spans (page markers…)
-      c.querySelectorAll('[style]').forEach(x => x.removeAttribute('style'));
+      c.querySelectorAll('[style]:not(span.ow)').forEach(x => x.removeAttribute('style'));
       // headings: ids for the contents, and the part's title
       let k = 0;
       c.querySelectorAll('h1, h2').forEach(x => { if (!x.id) { while (c.querySelector('#hw' + i + '-' + (++k))) {} x.id = 'hw' + i + '-' + k; } });

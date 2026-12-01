@@ -136,7 +136,7 @@ function peLines(items, figs, W, H) {
       const small = Math.min(...beside.items.map(x => x.size));
       if (cap.size < small * 1.8) continue;
       ln.items.splice(ln.items.indexOf(cap), 1);
-      beside.items.unshift(Object.assign({}, cap, { x: beside.x0 - 0.01, w: 0, y: beside.y, size: beside.size, dropcap: true }));
+      beside.items.unshift(Object.assign({}, cap, { x: beside.x0 - 0.01, w: 0, y: beside.y, size: beside.size, dropcap: true, ox: cap.x, ow: cap.w, oy: cap.y }));
       if (!ln.items.length) lines.splice(lines.indexOf(ln), 1);
     }
     for (const ln of lines) {
@@ -188,6 +188,41 @@ function peText(items) {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+/** A scanned page read with text recognition: its words as text items (top-left origin, PDF units), each
+   with the box of its line (oy0, oy1) for cutting the word out of the page. */
+async function peOcrItems(page, langs) {
+  const w = await ensureOcr(langs);
+  const scale = 200 / 72;
+  const vp = page.getViewport({ scale });
+  const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: g, viewport: vp }).promise;
+  const { data } = await w.recognize(cv, {}, { blocks: true, text: false });
+  cv.width = cv.height = 0;
+  const items = [];
+  for (const b of data.blocks || []) for (const par of b.paragraphs || []) for (const ln of par.lines || []) {
+    const t = (ln.text || '').replace(/\s+/g, ' ').trim();
+    if (!t || (ln.confidence != null && ln.confidence < 30 && t.length < 4)) continue;   // specks read as letters
+    const words = (ln.words || []).filter(x => x.text && x.text.trim());
+    if (!words.length) continue;
+    // the baseline, which slopes when the page was scanned a little askew; without one from the reading,
+    // a level line where most words stand (letters with descenders go below it)
+    const bl = ln.baseline;
+    const baseAt = bl && bl.has_baseline !== false && bl.x1 > bl.x0 ? x => (bl.y0 + (bl.y1 - bl.y0) * (x - bl.x0) / (bl.x1 - bl.x0)) : (() => { const m = peMedian(words.map(x => x.bbox.y1)); return () => m; })();
+    // how far the line's letters reach above and below it, the same for all its words (so they line up)
+    const mid = x => (x.bbox.x0 + x.bbox.x1) / 2;
+    const asc = Math.max(...words.map(x => baseAt(mid(x)) - x.bbox.y0)), desc = Math.max(0, ...words.map(x => x.bbox.y1 - baseAt(mid(x))));
+    const ra = ln.rowAttributes || {};
+    const size = (ra.row_height ? ra.row_height : (asc + desc) * 0.9) / scale;
+    for (const x of words) {
+      const b = baseAt(mid(x));
+      items.push({ s: peLig(x.text.trim()), x: x.bbox.x0 / scale, y: b / scale, w: (x.bbox.x1 - x.bbox.x0) / scale, size, i: false, b: false, sc: false, mono: false, gl: false, oy0: (b - asc) / scale, oy1: (b + desc) / scale, conf: x.confidence });
+    }
+  }
+  // words are items of their own: a space between each, as the gaps say
+  return items;
+}
+
 /** Reads the PDF: its pages' lines (with fonts), figures, printed page numbers. */
 async function peReadPdf(data, opts, progress) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
@@ -209,6 +244,7 @@ async function peReadPdf(data, opts, progress) {
     }
   } catch (_) {}
   const pages = [];
+  let ocrDone = 0, ocrTime = 0;
   for (let i = 1; i <= pdf.numPages; i++) {
     if (i % 5 === 1) progress(`Reading the PDF: page ${i} of ${pdf.numPages}`);
     const page = await pdf.getPage(i);
@@ -220,7 +256,7 @@ async function peReadPdf(data, opts, progress) {
       if (!fonts.has(id)) { let f = null; try { if (page.commonObjs.has(id)) f = page.commonObjs.get(id); } catch (_) {} fonts.set(id, peFontStyle(f, tc.styles[id] && tc.styles[id].fontFamily)); }
       return fonts.get(id);
     };
-    const items = [];
+    let items = [];
     for (const it of tc.items) {
       if (!it.str || !it.str.trim()) continue;
       const t = pdfjsLib.Util.transform(vp.transform, it.transform);
@@ -229,20 +265,47 @@ async function peReadPdf(data, opts, progress) {
       const f = fontOf(it.fontName);
       items.push({ s: peLig(it.str), x: t[4], y: t[5], w: it.width * (vp.scale || 1), size, i: f.i, b: f.b, sc: f.sc, mono: f.mono, gl: f.glyphless });
     }
-    const figs = peFigureBoxes(ops, vp.transform, W, H);
+    let figs = peFigureBoxes(ops, vp.transform, W, H);
+    // a scanned page: a picture over most of the page, and no text, or only an invisible text layer from text recognition
+    const textWords0 = items.reduce((n, it) => n + (it.s.match(/\p{L}+/gu) || []).length, 0);
+    const big = figs.find(f => (f.x1 - f.x0) * (f.y1 - f.y0) > W * H * 0.5);
+    const scanned = !!big && (textWords0 < 5 || items.filter(it => it.gl).length > items.length / 2);
+    let ocr = false;
+    if (scanned && textWords0 < 5 && opts.ocr) {
+      const left = ocrDone ? Math.round(ocrTime / ocrDone * (pdf.numPages - i + 1) / 60000) : null;
+      progress(`Reading scanned page ${i} of ${pdf.numPages} (text recognition)${left != null ? ` · about ${left < 1 ? 'a minute' : left + ' min'} left` : '…'}`);
+      const t0 = performance.now();
+      items = await peOcrItems(page, opts.ocrLangs || ['nor', 'eng']);
+      ocrTime += performance.now() - t0; ocrDone++;
+      ocr = items.length > 0;
+    } else if (scanned && textWords0 >= 5) {   // its own text layer: the words' places are known already
+      ocr = true;
+      items.forEach(it => { it.oy0 = it.y - it.size * 0.85; it.oy1 = it.y + it.size * 0.28; });
+    }
+    if (ocr) { const dots = figs.dots; figs = figs.filter(f => f !== big); figs.dots = dots; }
     const lines = peLines(items, figs, W, H);
+    // each word of a scanned line is cut out from the line's top to its foot, measured from its own baseline
+    if (ocr) for (const ln of lines) ln.items.forEach(it => { it.ocr = { n: i, W, top: it.oy0, bottom: it.oy1 }; });
     // a line with a small drawn dot just before it is a list item (its bullet is a shape, not a letter)
     for (const ln of lines) if (figs.dots.some(d => d.x1 <= ln.x0 + 0.5 && ln.x0 - d.x1 < ln.size * 2.5 && (d.y0 + d.y1) / 2 < ln.y && (d.y0 + d.y1) / 2 > ln.y - ln.size)) ln.dot = true;
-    const textWords = items.reduce((n, it) => n + (it.s.match(/\p{L}+/gu) || []).length, 0);
-    const scan = figs.some(f => f.full) && (textWords < 5 || items.every(it => it.gl));   // a picture of the whole page, and no real text: a scan
-    pages.push({ n: i, W, H, lines, figs, scan, glyphless: items.length && items.filter(it => it.gl).length > items.length / 2, pdfLabel: labels ? labels[i - 1] || '' : '' });
+    const scan = scanned && !ocr;   // a scan with no words to go by: it comes in as a picture of the page
+    pages.push({ n: i, W, H, lines, figs, scan, ocr, glyphless: items.length && items.filter(it => it.gl).length > items.length / 2, pdfLabel: labels ? labels[i - 1] || '' : '' });
     page.cleanup();
     if (opts.stop && opts.stop.stop) { await pdf.destroy(); throw new Error('Stopped.'); }
   }
   // the size of the body text: what most letters are set in
   const all = pages.flatMap(p => p.lines);
-  const B = peMode(all.map(l => [l.size, l.text.length]), 0.25) || 10;
-  const doc = { pdf, pages, B, outline, meta, labels };
+  let B = peMode(all.map(l => [l.size, l.text.length]), 0.25) || 10;
+  // on scanned pages each line's size is an estimate: lines near the scans' body size are given that size, so
+  // that all the body text's words are shown at one scale (and its paragraphs hold together)
+  const scanLines = pages.filter(p => p.ocr).flatMap(p => p.lines);
+  if (scanLines.length) {
+    const sizes = scanLines.flatMap(l => Array(Math.max(1, Math.round(l.text.length / 10))).fill(l.size)).sort((a, b) => a - b);
+    const Bs = sizes[sizes.length >> 1];
+    for (const ln of scanLines) if (Math.abs(ln.size - Bs) < Bs * 0.22) { ln.size = Bs; ln.items.forEach(it => { if (!it.dropcap) it.size = Bs; }); }
+    if (scanLines.length > all.length / 2) B = Bs;
+  }
+  const doc = { pdf, pages, B, outline, meta, labels, stop: opts.stop };
   peAnalyse(doc, opts, []);
   return doc;
 }
@@ -258,6 +321,9 @@ const PE_FOLIO = /^(\d{1,4}|[ivxlcdm]{1,7})$/i;
 function peAnalyse(doc, opts, rules) {
   const { pages, B, labels } = doc;
   const folios = rules.filter(r => r.kind === 'folio'), drops = rules.filter(r => r.kind === 'drop');
+  // how each page comes into the EPUB: as text, as its words' pictures reflowed (a scan), or as one picture
+  doc.pageMode = new Map(pages.map(p => [p.n, p.ocr ? 'words' : p.scan ? 'picture' : 'text']));
+  rules.filter(r => r.kind === 'pagemode').forEach(r => { if (r.mode !== 'words' || pages[r.page - 1].ocr) doc.pageMode.set(r.page, r.mode); });
   pages.forEach(p => {
     const edge = Math.max(p.H * 0.08, 40);
     p.lines.forEach(ln => { ln.running = false; ln.taught = false; ln.zone = ln.size <= B * 1.12 ? (ln.y < edge ? 'head' : ln.y > p.H - edge ? 'foot' : '') : ''; });
@@ -346,7 +412,7 @@ function peBlocks(doc) {
       const s = it.s;
       const mark = it.sup && PE_MARK.test(s.trim());
       if (mark && out.kind !== 'fn') { out.runs.push({ ref: s.trim(), refPage: ln.page, x: it.x, w: it.w, size: it.size }); continue; }
-      out.runs.push({ s, i: it.i, b: it.b, sc: it.sc, mono: it.mono, sup: it.sup && !mark, sub: it.sub, x: it.x, w: it.w, size: it.size });
+      out.runs.push({ s, i: it.i, b: it.b, sc: it.sc, mono: it.mono, sup: it.sup && !mark, sub: it.sub, x: it.x, w: it.w, size: it.size, y: it.y, ocr: it.ocr, ox: it.ox, ow: it.ow, oy: it.oy });
     }
   };
   // joins a line onto a block: a space between, or a word broken over the lines put back together
@@ -361,8 +427,8 @@ function peBlocks(doc) {
       const texts = blk.runs.filter(r => r.s != null && r.s !== ''), lt = texts[texts.length - 1], pt = texts[texts.length - 2];
       const lower = firstItem && /^\p{Ll}/u.test(firstItem.s);
       const nextWord = ((firstItem && firstItem.s.match(/^\p{L}+/u)) || [''])[0];
-      if (lower && /\p{L}[-‐­]$/u.test(lt.s)) { if (!keepHyphen((lt.s.match(/(\p{L}+)[-‐­]$/u) || ['', ''])[1], nextWord)) lt.s = lt.s.slice(0, -1); else lt.s = lt.s.slice(0, -1) + '-'; joined = true; }
-      else if (lower && /^[-‐­]$/.test(lt.s) && pt && /\p{L}$/u.test(pt.s)) { lt.s = keepHyphen((pt.s.match(/(\p{L}+)$/u) || ['', ''])[1], nextWord) ? '-' : ''; joined = true; }
+      if (lower && /\p{L}[-‐­]$/u.test(lt.s)) { if (!keepHyphen((lt.s.match(/(\p{L}+)[-‐­]$/u) || ['', ''])[1], nextWord)) { if (lt.ocr) { lt.trim = 1 / lt.s.length; lt.glue = true; } lt.s = lt.s.slice(0, -1); } else lt.s = lt.s.slice(0, -1) + '-'; joined = true; }
+      else if (lower && /^[-‐­]$/.test(lt.s) && pt && /\p{L}$/u.test(pt.s)) { lt.s = keepHyphen((pt.s.match(/(\p{L}+)$/u) || ['', ''])[1], nextWord) ? '-' : ''; if (pt.ocr && !lt.s) pt.glue = true; joined = true; }
       else blk.runs.push({ s: ' ' });
     }
     // gaps inside the line
@@ -418,11 +484,16 @@ function peBlocks(doc) {
       for (let k = cl.length - 1; k >= 0; k--) { const l = cl[k]; if (l.size < B * 0.93 && l.y > p.H * 0.5) foot.unshift(l); else break; }
       if (!foot.length) continue;
       const above = cl[cl.length - foot.length - 1];
-      if (above ? (foot[0].y - above.y > G * 1.25 || startsWithMark(foot[0])) && foot.some(startsWithMark) : startsWithMark(foot[0])) foot.forEach(l => fnSet.add(l));
+      // a note from the page before that had not ended goes on here, at the top of the foot, without a mark of its own
+      const lastNote = notes[notes.length - 1];
+      const runsOn = lastNote && lastNote.page === p.n - 1 && !PE_END.test(lastNote.lines[lastNote.lines.length - 1].text.trim()) && !startsWithMark(foot[0]);
+      if (above ? (foot[0].y - above.y > G * 1.25 || startsWithMark(foot[0])) && (foot.some(startsWithMark) || runsOn) : (startsWithMark(foot[0]) || runsOn)) foot.forEach(l => fnSet.add(l));
     }
     const main = body.filter(l => !fnSet.has(l)), fns = body.filter(l => fnSet.has(l));
     // pictures, put among the lines by where they stand
-    const figs = p.scan ? [{ x0: 0, y0: 0, x1: p.W, y1: p.H, full: true, kind: 'page' }] : p.figs.filter(f => !f.full);
+    const mode = (doc.pageMode && doc.pageMode.get(p.n)) || (p.scan ? 'picture' : 'text');
+    const figs = mode === 'picture' ? [{ x0: 0, y0: 0, x1: p.W, y1: p.H, full: true, kind: 'page' }] : p.figs.filter(f => !f.full);
+    if (mode === 'picture') { main.length = 0; fns.length = 0; }   // the page as a picture: its text is not used
     const flow = main.map(l => ({ line: l }));
     for (const f of figs) {
       const col = p.lines.some(l => l.col) ? ((f.x0 + f.x1) / 2 < p.W / 2 ? 1 : 2) : 0;
@@ -430,7 +501,6 @@ function peBlocks(doc) {
       if (at < 0) at = flow.findIndex(x => x.line && x.line.col > col);
       flow.splice(at < 0 ? flow.length : at, 0, { fig: f });
     }
-    if (p.scan) main.length = 0;   // a scanned page: the picture of the page (its text layer, if any, is not trusted)
     // a figure drawn with lines and shapes (not a picture): the empty space beside its caption
     for (let k = 0; k < flow.length; k++) {
       const ln = flow[k].line;
@@ -649,7 +719,7 @@ const peEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 
 /** Runs of styled text → XHTML, with page markers and note references. */
 function peRunsHtml(runs, ctx) {
-  let out = '', open = null;
+  let out = '', open = null, glued = 0;
   const tagsOf = r => [r.mono && /\p{L}/u.test(r.s) && 'code', r.b && 'strong', r.i && /\p{L}/u.test(r.s) && 'em', r.sc && 'span class="smallcaps"', r.sup && 'sup', r.sub && 'sub'].filter(Boolean);
   const close = () => { if (open) { out += open.slice().reverse().map(t => '</' + t.split(' ')[0] + '>').join(''); open = null; } };
   const same = (a, b) => a && b && a.join('|') === b.join('|');
@@ -659,6 +729,17 @@ function peRunsHtml(runs, ctx) {
     if (r.page) { close(); out += ctx.marker(r.page); continue; }
     if (r.ref != null) { close(); out += ctx.ref(r); continue; }
     if (!r.s) continue;
+    if (r.ocr && ctx.word && r.s.trim()) {
+      const wd = ctx.word(r);
+      if (wd) {
+        // the two halves of a word broken over two lines of the scan stay together on one line
+        close();
+        if (r.glue && !glued) { out += '<span class="owj">'; glued = 1; }
+        out += wd;
+        if (glued && !r.glue) { out += '</span>'; glued = 0; }
+        continue;
+      }
+    }
     if (/^\s+$/.test(r.s)) {   // a plain space: it joins whatever style is on either side
       const nx = runs.slice(k + 1).find(q => q.s && q.s.trim() || q.page || q.ref != null);
       if (open && nx && nx.s && same(open, tagsOf(nx))) { out += ' '; continue; }
@@ -669,6 +750,7 @@ function peRunsHtml(runs, ctx) {
     out += peEsc(r.s);
   }
   close();
+  if (glued) out += '</span>';
   return out.replace(/ {2,}/g, ' ').replace(/^ | $/g, '');
 }
 
@@ -755,6 +837,7 @@ function peChapters(doc, st, opts) {
         pageList.push([pg.label, id, pg.n]);
         return `<span class="pagenum" epub:type="pagebreak" role="doc-pagebreak" id="${id}" aria-label="${peEsc(pg.label)}" data-page="${peEsc(pg.label)}" data-pdf="${pg.n}">${peEsc(opts.label || '')}${peEsc(pg.label)}</span>`;
       },
+      word: r => doc.pageMode.get(r.ocr.n) === 'words' ? peWordSpan(r) : null,
       ref: r => {
         const n = noteFor.get(r);
         if (!n) return `<sup>${peEsc(r.ref)}</sup>`;
@@ -823,6 +906,47 @@ function peChapters(doc, st, opts) {
   return chapters;
 }
 
+/** A scanned word as its picture: a piece of the page's image (images/scan-N.png), measured in ems of its own
+   text size so that it grows with the reader's text; its recognised text is inside, invisible, for search,
+   selection and notes. */
+function peWordSpan(r) {
+  const k = 1 / r.size, f = v => String(Math.round(v * k * 1000) / 1000).replace(/^-0$/, '0') + 'em';
+  const pad = r.size * 0.05;
+  const x = r.ox != null ? r.ox : r.x, w0 = r.ow != null ? r.ow : r.w, y = r.oy != null ? r.oy : r.y;
+  const w = w0 * (1 - (r.trim || 0)) + 2 * pad, top = r.ocr.top - pad, hgt = r.ocr.bottom - r.ocr.top + 2 * pad;
+  const below = r.ocr.bottom + pad - y;
+  return `<span class="ow sc${r.ocr.n}" style="width:${f(w)};height:${f(hgt)};background-size:${f(r.ocr.W)} auto;background-position:${f(-(x - pad))} ${f(-top)};vertical-align:${f(-below)}">${peEsc(r.s)}</span>`;
+}
+
+/** A PNG with four shades of ink (2 bits a pixel, a palette with clearness): a quarter of what the canvas makes. */
+let peCrc = null;
+async function pePng2(shade, w, h) {
+  if (typeof CompressionStream === 'undefined') return null;
+  if (!peCrc) { peCrc = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; peCrc[n] = c >>> 0; } }
+  const crc = (bytes) => { let c = 0xffffffff; for (let i = 0; i < bytes.length; i++) c = peCrc[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => {
+    const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length); for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8); dv.setUint32(8 + data.length, crc(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const stride = Math.ceil(w / 4), raw = new Uint8Array((stride + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const o = y * (stride + 1) + 1, row = y * w;   // filter byte 0 (none) at o - 1
+    for (let x = 0; x < w; x++) raw[o + (x >> 2)] |= shade[row + x] << (6 - 2 * (x & 3));
+  }
+  const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 2; ihdr[9] = 3; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  return new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('PLTE', new Uint8Array([20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20])),
+    chunk('tRNS', new Uint8Array([0, 85, 170, 255])), chunk('IDAT', z), chunk('IEND', new Uint8Array(0))], { type: 'image/png' });
+}
+
+/** The CSS that gives each scanned page's words their picture. */
+function peScanCss(images, urlOf) {
+  return images.filter(im => im.scan).map(im => `.sc${im.scan}{background-image:url("${urlOf(im)}")}`).join('\n');
+}
+
 /** A table cell's items → runs. */
 function peCellRuns(items) {
   const runs = [];
@@ -840,12 +964,54 @@ p.center { text-align: center; text-indent: 0; margin: .4em 0; }
 p.right { text-align: right; text-indent: 0; margin: .3em 0; }
 aside.marginnote { float: right; clear: right; width: 30%; margin: .2em 0 .6em 1em; padding-left: .6em; border-left: 2px solid #ccc; font-size: .8em; line-height: 1.35; text-align: left; }
 code { font-family: Menlo, Consolas, monospace; font-size: .9em; }
+span.ow { display: inline-block; overflow: hidden; color: transparent; background-repeat: no-repeat; white-space: nowrap; text-indent: 0; line-height: 1; letter-spacing: -.08em; font-style: normal; font-weight: normal; }
+span.owj { white-space: nowrap; }
+span.ow::selection { color: transparent; background: rgba(60, 120, 220, .3); }
 .table-wrap { overflow-x: auto; }
 `;
 
-/** Pictures: each figure cut out of the page, drawn at twice its size. */
+/** Pictures: each figure cut out of the page, drawn at twice its size; and the scanned pages whose words are
+   shown as pictures, as ink on a clear ground (so the reader's paper shows through). */
 async function peImages(doc, st, progress) {
   const list = [];
+  const scans = doc.pages.filter(p => doc.pageMode.get(p.n) === 'words');
+  let k = 0;
+  for (const p of scans) {
+    progress(`Preparing the scanned pages: ${++k} of ${scans.length}`);
+    const page = await doc.pdf.getPage(p.n);
+    const scale = Math.min(2000 / p.W, 30 / (doc.B || 10));   // about 30 pixels to the body text's size: sharp on a tablet, not too big
+    const vp = page.getViewport({ scale });
+    const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+    const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: g, viewport: vp }).promise;
+    const img = g.getImageData(0, 0, cv.width, cv.height), d = img.data, CW = cv.width;
+    // only the words are kept (specks, stains and the page's edges go), as ink in four shades on a clear ground:
+    // small, and the reader's paper shows through
+    const keep = new Uint8Array(cv.width * cv.height);
+    for (const ln of p.lines) for (const it of ln.items) {
+      if (!it.ocr) continue;
+      const x0 = Math.max(0, Math.floor(((it.ox != null ? it.ox : it.x) - it.size * 0.1) * scale)), x1 = Math.min(CW, Math.ceil(((it.ox != null ? it.ox : it.x) + (it.ow != null ? it.ow : it.w) + it.size * 0.1) * scale));
+      const y0 = Math.max(0, Math.floor((it.ocr.top - it.size * 0.1) * scale)), y1 = Math.min(cv.height, Math.ceil((it.ocr.bottom + it.size * 0.1) * scale));
+      for (let y = y0; y < y1; y++) keep.fill(1, y * CW + x0, y * CW + x1);
+    }
+    const shade = new Uint8Array(cv.width * cv.height);
+    for (let q = 0, k2 = 0; q < d.length; q += 4, k2++) {
+      if (!keep[k2]) continue;
+      const a = (225 - (d[q] * 299 + d[q + 1] * 587 + d[q + 2] * 114) / 1000) * 255 / 165;
+      shade[k2] = a < 48 ? 0 : a < 128 ? 1 : a < 200 ? 2 : 3;
+    }
+    let blob = null;
+    try { blob = await pePng2(shade, cv.width, cv.height); } catch (e) { console.warn('png', e); }
+    if (!blob) {   // without a deflate stream in this browser: the canvas's own PNG
+      for (let q = 0, k2 = 0; q < d.length; q += 4, k2++) { d[q] = d[q + 1] = d[q + 2] = 20; d[q + 3] = shade[k2] * 85; }
+      g.putImageData(img, 0, 0);
+      blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+    }
+    cv.width = cv.height = 0;
+    list.push({ name: `scan-${String(p.n).padStart(4, '0')}.png`, blob, type: 'image/png', scan: p.n });
+    page.cleanup();
+    if (doc.stop && doc.stop.stop) throw new Error('Stopped.');
+  }
   const figs = st.blocks.filter(b => b.kind === 'fig');
   const byPage = new Map(); figs.forEach(b => { if (!byPage.has(b.pdfPage)) byPage.set(b.pdfPage, []); byPage.get(b.pdfPage).push(b); });
   let done = 0;
@@ -922,7 +1088,7 @@ async function peWrite(result, meta, opts, progress = () => {}) {
     } catch (e) { console.warn('cover', e); }
   }
   const blob = await wcEpub(chs, { title: meta.title, authors: meta.authors || [], lang, publisher: meta.publisher || '', date: meta.date || '', isbn: '', doi: '' },
-    { list }, { cover, showPages: opts.showPages, noTitlePage: true, extraCss: PE_CSS });
+    { list }, { cover, showPages: opts.showPages, noTitlePage: true, extraCss: PE_CSS + '\n' + peScanCss(list, im => 'images/' + im.name) });
   const pages = chs.flatMap(c => c.pdfPages.map(([label, id, n]) => ({ label, pdfPage: n, href: c.file + '#' + id }))).map(p => Object.assign(p, { href: 'OEBPS/' + p.href }));
   return { blob, pages, lang };
 }
