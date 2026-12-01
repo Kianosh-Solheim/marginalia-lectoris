@@ -57,7 +57,7 @@ object LocalWhisper {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Models: Norwegian → NB-Whisper (National Library of Norway); English or unknown → OpenAI's multilingual Whisper. */
-    internal data class Model(val file: String, val url: String, val bytes: Long)
+    data class Model(val file: String, val url: String, val bytes: Long)
     internal val NORWEGIAN = Model("nb-whisper-small-q5_0.bin", "https://huggingface.co/NbAiLab/nb-whisper-small/resolve/main/ggml-model-q5_0.bin", 175_209_680)
     internal val MULTILINGUAL = Model("whisper-small-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin", 190_085_487)
 
