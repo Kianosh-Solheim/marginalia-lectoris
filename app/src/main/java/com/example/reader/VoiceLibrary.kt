@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
@@ -89,6 +91,47 @@ object SpeechModels {
 
     fun cancel(e: Entry) { synchronized(cancelled) { cancelled.add(e.id) } }
 
+    // ---- for the web view's Settings → Voice: downloads run here in the background, errors are kept to show.
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** id (model file or voice id) → the last failed download's message. */
+    val errors = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    fun startDownload(ctx: Context, id: String) {
+        val app = ctx.applicationContext
+        val model = catalog.firstOrNull { it.id == id }
+        val voice = PiperVoices.catalog.firstOrNull { it.id == id }
+        require(model != null || voice != null) { "No such model or voice." }
+        if (model != null) inUse()?.let { throw IllegalArgumentException(it) }
+        if (id in downloading.value || id in PiperVoices.downloading.value) return
+        errors.value = errors.value - id
+        scope.launch {
+            runCatching { if (model != null) download(app, model) else PiperVoices.install(app, id) }
+                .onFailure { t -> if (t.message != "Cancelled.") errors.value = errors.value + (id to (t.message ?: "The download failed.")) }
+        }
+    }
+
+    /** Everything Settings → Voice shows, for the web view. */
+    fun json(ctx: Context): JSONObject {
+        val err = errors.value
+        val models = JSONArray()
+        catalog.forEach { m ->
+            models.put(JSONObject().put("id", m.id).put("label", m.label).put("lang", m.lang).put("fast", m.fast).put("usedFor", m.usedFor)
+                .put("sizeMb", m.sizeMb).put("installed", installed(ctx, m)).put("bytes", bytesOnDevice(ctx, m))
+                .put("downloading", downloading.value[m.id]?.toDouble() ?: JSONObject.NULL).put("error", err[m.id] ?: JSONObject.NULL))
+        }
+        val voices = JSONArray()
+        PiperVoices.catalog.forEach { v ->
+            voices.put(JSONObject().put("id", v.id).put("label", v.label).put("lang", v.lang).put("sizeMb", v.sizeMb)
+                .put("installed", PiperVoices.installed(ctx, v.id)).put("bytes", PiperVoices.bytesOnDevice(ctx, v.id))
+                .put("downloading", PiperVoices.downloading.value[v.id]?.toDouble() ?: JSONObject.NULL).put("error", err[v.id] ?: JSONObject.NULL))
+        }
+        return JSONObject().put("models", models).put("voices", voices).put("fast", Dictation.fast(ctx)).put("busy", inUse() ?: JSONObject.NULL)
+            .put("chosen", JSONObject().put("en", ReadAloud.voiceFor(ctx, "en")).put("no", ReadAloud.voiceFor(ctx, "no")))
+            .put("speed", ReadAloud.savedSpeed(ctx).toDouble())
+            .put("samples", JSONObject().put("en", VoicePreview.sample("en")).put("no", VoicePreview.sample("no")))
+    }
+
     fun remove(ctx: Context, e: Entry) {
         inUse()?.let { throw IllegalStateException(it) }
         file(ctx, e).delete()
@@ -143,6 +186,18 @@ object VoicePreview {
                 runCatching { engine?.release() }
             }
         }
+    }
+
+    /** Says [text] with voice [id] into a WAV file (blocking), for the web view to play on the computer. */
+    fun render(ctx: Context, id: String, text: String): File {
+        val app = ctx.applicationContext
+        require(PiperVoices.catalog.any { it.id == id }) { "No such voice." }
+        require(PiperVoices.installed(app, id)) { "Download the voice first." }
+        val engine = PiperVoices.newEngine(app, id)
+        try {
+            val audio = engine.generate(text.trim().ifBlank { sample(PiperVoices.catalog.first { it.id == id }.lang) }.take(600), 0, ReadAloud.savedSpeed(app))
+            return File(app.cacheDir, "voice-preview-web.wav").also { writeWav(it, audio.samples, audio.sampleRate) }
+        } finally { runCatching { engine.release() } }
     }
 
     fun stop() {
