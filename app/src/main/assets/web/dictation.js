@@ -275,7 +275,7 @@ function voiceLibrarySections(sec) {
     clearTimeout(timer);
     clear(models); clear(voices);
     const status = (x, size) => x.downloading != null ? `Downloading… ${Math.round(x.downloading * 100)}%`
-      : x.installed ? `On the tablet · ${mb(x.bytes)}` : `Not downloaded · about ${size} MB`;
+      : x.installed ? `On the tablet · ${mb(x.bytes)}` : `Not downloaded · about ${size} MB${x.kokoro ? ', once for all Kokoro voices' : ''}`;
     [['no', 'Norwegian'], ['en', 'English and other languages']].forEach(([lang, name]) => {
       models.append(h('h4', null, name));
       d.models.filter(m => m.lang === lang).forEach(m => {
@@ -302,7 +302,9 @@ function voiceLibrarySections(sec) {
         if (v.installed) {
           const pb = h('button', { class: 'btn' + (playing === v.id ? ' fill' : '') }, playing === v.id ? 'Stop' : '▶ Preview');
           pb.onclick = () => preview(v, pb, d);
-          btns.append(pb, h('button', { class: 'btn', onclick: () => confirmBox('Remove this voice?', `${v.label} is deleted from the tablet (${mb(v.bytes)}).`, 'Remove', () => act('remove', { id: v.id })) }, 'Remove'));
+          btns.append(pb, v.kokoro
+            ? h('button', { class: 'btn', onclick: () => confirmBox('Remove Kokoro?', `All Kokoro voices are deleted from the tablet (${mb(v.bytes)}). Books set to a Kokoro voice ask for it again.`, 'Remove', () => act('remove', { id: v.id })) }, 'Remove Kokoro')
+            : h('button', { class: 'btn', onclick: () => confirmBox('Remove this voice?', `${v.label} is deleted from the tablet (${mb(v.bytes)}).`, 'Remove', () => act('remove', { id: v.id })) }, 'Remove'));
         } else if (v.downloading == null) btns.append(h('button', { class: 'btn', onclick: () => act('download', { id: v.id }) }, 'Download'));
         voices.append(h('div', { class: 'set-row' },
           h('label', { class: 'set-label', style: { display: 'flex', gap: '8px', alignItems: 'flex-start' } }, radio,
@@ -312,7 +314,7 @@ function voiceLibrarySections(sec) {
       if (!samples[lang]) { samples[lang] = h('input', { style: { width: '100%' } }); samples[lang].value = d.samples[lang]; }
       voices.append(h('div', { class: 'set-row' }, h('div', { class: 'set-label' }, h('div', null, `Preview sentence (${name})`)), samples[lang]));
     });
-    const vTotal = d.voices.reduce((a, v) => a + v.bytes, 0);
+    const vTotal = d.voicesBytes != null ? d.voicesBytes : d.voices.reduce((a, v) => a + v.bytes, 0);
     voices.append(small((vTotal ? `Voices on the tablet: ${mb(vTotal)}. ` : 'No voices on the tablet yet. ') + `Previews play here, on this computer, at the read-aloud speed (${d.speed}x).`, { marginTop: '6px' }));
 
     // Downloads run on the tablet; keep the numbers fresh while one is going and the page is open.
@@ -326,8 +328,8 @@ function voiceLibrarySections(sec) {
     h('h3', null, 'Try dictation'),
     h('div', { class: 'set-row wide' }, withMic(trial), small('Uses the settings above, so you can compare online and offline, or Accurate and Fast. Nothing written here is saved.')),
     h('h3', null, 'Read aloud'),
-    h('p', { class: 'muted', style: { fontSize: '13px' } }, 'The voices that read books aloud on the tablet. They run on the tablet (Piper), so no text leaves it. The marked voice is used for books in that language.'),
+    h('p', { class: 'muted', style: { fontSize: '13px' } }, 'The voices that read books aloud on the tablet. They run on the tablet, so no text leaves it. The marked voice is used for books in that language. Kokoro voices (English) sound the most natural but take more work to make: reading starts a few seconds later, and on a slow tablet there can be short pauses between passages. They share one download, so removing Kokoro removes them all. Piper voices start at once.'),
     voices,
-    small('Voices: Piper (rhasspy), packaged by sherpa-onnx.', { marginTop: '4px' }));
+    small('Voices: Piper (rhasspy) and Kokoro-82M (hexgrad, Apache 2.0), packaged by sherpa-onnx.', { marginTop: '4px' }));
   api('voice').then(draw).catch(() => models.append(h('p', { class: 'muted' }, 'Needs a newer version of the app on the tablet.')));
 }

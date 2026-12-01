@@ -159,7 +159,8 @@ private fun ReadAloudVoicesSection() {
 
     VoiceBox {
         Text("Read aloud", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.Black)
-        Text("The voices that read books aloud. They run on the tablet (Piper), so no text leaves it. The marked voice is used for books in that language; the Voice button in the read-aloud bar changes it too.", fontSize = 12.sp, color = VoiceGrey)
+        Text("The voices that read books aloud. They run on the tablet, so no text leaves it. The marked voice is used for books in that language; the Voice button in the read-aloud bar changes it too.", fontSize = 12.sp, color = VoiceGrey)
+        Text("Kokoro voices (English) sound the most natural but take more work to make: reading starts a few seconds later, and on a slow tablet there can be short pauses between passages. They share one download, so removing Kokoro removes them all. Piper voices start at once.", fontSize = 12.sp, color = VoiceGrey, modifier = Modifier.padding(top = 4.dp))
 
         key(changed) {
             listOf("en" to "ENGLISH", "no" to "NORWEGIAN").forEach { (lang, heading) ->
@@ -167,7 +168,7 @@ private fun ReadAloudVoicesSection() {
                 val chosen = ReadAloud.voiceFor(context, lang)
                 PiperVoices.catalog.filter { it.lang == lang }.forEach { v ->
                     val have = PiperVoices.installed(context, v.id)
-                    val p = downloads[v.id]
+                    val p = downloads[v.pkg]
                     val mine = preview.id == v.id
                     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
@@ -183,6 +184,7 @@ private fun ReadAloudVoicesSection() {
                                     mine && preview.preparing -> "Preparing the preview…"
                                     mine && preview.error.isNotBlank() -> preview.error
                                     have -> "On the tablet · ${mb(PiperVoices.bytesOnDevice(context, v.id))}"
+                                    v.kokoro -> "Not downloaded · about ${v.sizeMb} MB, once for all Kokoro voices"
                                     else -> "Not downloaded · about ${v.sizeMb} MB"
                                 },
                                 fontSize = 12.sp, color = VoiceGrey
@@ -192,7 +194,7 @@ private fun ReadAloudVoicesSection() {
                             if (have) {
                                 if (mine && (preview.playing || preview.preparing)) InkButton("Stop", filled = true, onClick = { VoicePreview.stop() })
                                 else InkButton("▶ Preview", onClick = { VoicePreview.play(context, v.id, if (lang == "no") sampleNo else sampleEn) })
-                                InkButton("Remove", danger = true, onClick = { PiperVoices.remove(context, v.id) })
+                                InkButton(if (v.kokoro) "Remove Kokoro" else "Remove", danger = true, onClick = { PiperVoices.remove(context, v.id) })
                             } else if (p == null) InkButton("Download", onClick = { install(v.id) })
                         }
                     }
@@ -205,13 +207,13 @@ private fun ReadAloudVoicesSection() {
                     modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                 )
             }
-            val total = PiperVoices.catalog.sumOf { PiperVoices.bytesOnDevice(context, it.id) }
+            val total = PiperVoices.totalBytes(context)
             Text(
                 (if (total > 0) "Voices on the tablet: ${mb(total)}. " else "No voices on the tablet yet. ") +
                     "Previews use the read-aloud speed (${"%.2g".format(ReadAloud.savedSpeed(context))}x) and pause a book being read aloud.",
                 fontSize = 12.sp, color = VoiceGrey, modifier = Modifier.padding(top = 6.dp)
             )
         }
-        Text("Voices: Piper (rhasspy), packaged by sherpa-onnx.", fontSize = 11.sp, color = VoiceGrey, modifier = Modifier.padding(top = 4.dp))
+        Text("Voices: Piper (rhasspy) and Kokoro-82M (hexgrad, Apache 2.0), packaged by sherpa-onnx.", fontSize = 11.sp, color = VoiceGrey, modifier = Modifier.padding(top = 4.dp))
     }
 }

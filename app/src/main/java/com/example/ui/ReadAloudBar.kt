@@ -55,7 +55,7 @@ fun ReadAloudBar(document: DocumentEntity, startHere: () -> ReadAloud.Start, onC
         when {
             need.isNotBlank() -> {
                 val v = PiperVoices.catalog.first { it.id == need }
-                val p = downloads[need]
+                val p = downloads[PiperVoices.pkgOf(need)]
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (p != null) "Downloading ${v.label}… ${(p * 100).toInt()}%" else "Read aloud needs a voice: ${v.label} (about ${v.sizeMb} MB, downloaded once).",
                         modifier = Modifier.weight(1f), fontSize = 14.sp)
@@ -143,7 +143,7 @@ fun ReadAloudBar(document: DocumentEntity, startHere: () -> ReadAloud.Start, onC
                     Text(name, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                     val chosen = ReadAloud.voiceFor(context, l)
                     PiperVoices.catalog.filter { it.lang == l }.forEach { v ->
-                        val have = PiperVoices.installed(context, v.id); val p = downloads[v.id]
+                        val have = PiperVoices.installed(context, v.id); val p = downloads[v.pkg]
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             RadioButton(selected = chosen == v.id, onClick = { ReadAloud.setVoice(context, l, v.id); PiperVoices.changes.value++ })
                             Column(Modifier.weight(1f)) {
