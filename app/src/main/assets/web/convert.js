@@ -379,7 +379,7 @@ h3 { font-size: 1.12em; margin: 1.3em 0 .4em; page-break-after: avoid; }
 h4, h5, h6 { font-size: 1em; font-style: italic; margin: 1.1em 0 .3em; }
 p { margin: 0; text-indent: 1.3em; orphans: 2; widows: 2; }
 h1 + p, h2 + p, h3 + p, h4 + p, h5 + p, h6 + p, blockquote + p, figure + p, .table-wrap + p, aside + p, ul + p, ol + p, table + p, p:first-child { text-indent: 0; }
-.smallcaps { font-variant: small-caps; } strong.italic { font-style: italic; }
+.smallcaps { font-variant: small-caps; } .dropcap { float: left; font-size: 3.1em; line-height: 0.85; margin: 0.06em 0.08em 0 0; } strong.italic { font-style: italic; }
 sup, sub { font-size: .72em; line-height: 0; }
 a { color: #0b5a8c; text-decoration: none; }
 .pagenum { font-size: .62em; font-weight: 600; color: #6b6b6b; text-indent: 0; font-style: normal; white-space: nowrap; padding: 0 .25em; margin: 0 .15em; border: 1px solid #b9b9b9; border-radius: .3em; vertical-align: .15em; }
@@ -392,6 +392,7 @@ aside.box { border: 1px solid #08c9c4; background: #e6f9f9; padding: .8em 1em .6
 aside.box.blue { border-color: #0b5a8c; background: #eaf2f8; } aside.box.grey, aside.box.gray { border-color: #999; background: #f2f2f2; }
 aside.box p { text-indent: 0; margin-bottom: .45em; } .box-head { font-weight: 700; margin: 0 0 .35em; }
 figure { margin: 1.2em 0; text-align: center; page-break-inside: avoid; } figure img { max-width: 100%; height: auto; }
+figure.decoration { margin: .5em auto; } figure.decoration img { display: block; margin: 0 auto; height: auto; }
 figcaption, caption { font-size: .85em; font-weight: 600; margin: .45em 0; text-align: left; caption-side: top; }
 table { border-collapse: collapse; width: 100%; font-size: .82em; line-height: 1.35; margin: 1em 0; }
 th, td { border-top: 1px solid #c7c7c7; border-bottom: 1px solid #c7c7c7; padding: .3em .45em; vertical-align: top; text-align: left; }

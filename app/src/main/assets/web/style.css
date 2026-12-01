@@ -1762,7 +1762,9 @@ main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column
 .ws-left { border-right: 1px solid var(--ink); }
 .ws-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--rule); font-size: 12px; flex-wrap: wrap; }
 .ws-bar .btn.quiet { padding: 2px 8px; }
-.ws-pagemode { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--rule); font-size: 12px; }
+.ws-pagemode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 10px; border-bottom: 1px solid var(--rule); font-size: 12px; }
+.ws-pagemode > span, .ws-pagemode > button { white-space: nowrap; }
+.ws-pagemode > .spacer { flex: 0 0 14px; }
 .ws-pagemode:empty { display: none; }
 .ws-scanned { font-size: 11px; }
 .ws-hint { font-size: 12px; padding: 6px 12px; background: #fff8d6; color: #5a4a00; border-bottom: 1px solid var(--rule); }
@@ -1784,5 +1786,10 @@ main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column
 .ws-fixpic { padding: 8px 4px; background: #fff; border: 1px solid var(--rule); line-height: 1.2; }
 .ws-fix input { font-size: 15px; }
 .ws-chap { max-width: 220px; font-size: 12px; }
+.ws-stylebar { padding-top: 3px; padding-bottom: 3px; }
+.ws-stylebar .btn.quiet.on { background: var(--ink, #111); color: var(--paper, #fff); }
+.ws-stylebar .ws-al { display: inline-flex; align-items: center; padding: 3px 6px; }
+.ws-sel { font-size: 12px; width: auto; flex: 0 0 auto; max-width: 160px; padding: 2px 4px; }
+.ws-colour { width: 28px; height: 22px; padding: 0 2px; border: 1px solid var(--rule); background: none; cursor: pointer; }
 .ws-tip { font-size: 11px; }
 .ws-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #e9e9ec; }
