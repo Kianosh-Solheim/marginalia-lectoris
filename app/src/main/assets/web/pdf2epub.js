@@ -125,6 +125,20 @@ function peLines(items, figs, W, H) {
       if (ln) { ln.items.push(it); ln.x0 = Math.min(ln.x0, it.x); ln.x1 = Math.max(ln.x1, it.x + it.w); ln.size = Math.max(ln.size, it.size); }
       else lines.push({ y: it.y, size: it.size, x0: it.x, x1: it.x + it.w, items: [it], col });
     }
+    // a drop cap (a big first letter over two or three lines) goes in front of the first line beside it
+    for (const ln of lines.slice()) {
+      const big = ln.items.find(it => it.s.trim().length <= 2 && /\p{L}/u.test(it.s) && ln.items.length && it.size >= 1.8 * Math.min(...ln.items.map(x => x.size)));
+      const alone = ln.items.length === 1 && ln.items[0].s.trim().length <= 2 && /\p{L}/u.test(ln.items[0].s) ? ln.items[0] : null;
+      const cap = alone || (big && ln.items.length > 1 ? big : null);
+      if (!cap) continue;
+      const beside = lines.filter(l => l !== ln && l.y < cap.y + 2 && l.y > cap.y - cap.size * 1.1 && l.x0 > cap.x + cap.w - 2 && l.x0 - (cap.x + cap.w) < cap.size).sort((a, b) => a.y - b.y)[0];
+      if (!beside) continue;
+      const small = Math.min(...beside.items.map(x => x.size));
+      if (cap.size < small * 1.8) continue;
+      ln.items.splice(ln.items.indexOf(cap), 1);
+      beside.items.unshift(Object.assign({}, cap, { x: beside.x0 - 0.01, w: 0, y: beside.y, size: beside.size, dropcap: true }));
+      if (!ln.items.length) lines.splice(lines.indexOf(ln), 1);
+    }
     for (const ln of lines) {
       ln.items.sort((a, b) => a.x - b.x);
       // dot leaders (contents, index): one gap instead of a row of dots
@@ -228,17 +242,59 @@ async function peReadPdf(data, opts, progress) {
   // the size of the body text: what most letters are set in
   const all = pages.flatMap(p => p.lines);
   const B = peMode(all.map(l => [l.size, l.text.length]), 0.25) || 10;
-  // running heads and feet (small lines near the edge), and the printed page numbers
+  const doc = { pdf, pages, B, outline, meta, labels };
+  peAnalyse(doc, opts, []);
+  return doc;
+}
+
+const peShape = t => new Set(String(t).toLowerCase().replace(/[0-9]+/g, '#').replace(/\b[ivxlcdm]{1,7}\b/g, '#').split(/[^\p{L}#]+/u).filter(Boolean));
+const peLike = (a, b) => { const A = peShape(a), Bs = peShape(b); if (!A.size && !Bs.size) return 1; let n = 0; A.forEach(w => { if (Bs.has(w)) n++; }); return n / (A.size + Bs.size - n); };
+const PE_FOLIO = /^(\d{1,4}|[ivxlcdm]{1,7})$/i;
+
+/** Which lines are running heads, feet and stamps, and which printed page each PDF page is. Run again
+   whenever the person teaches it (rules from the workshop):
+   { kind: 'folio', parity, x, y, size }: the printed page number stands here on pages of this parity;
+   { kind: 'drop', scope: 'book' | 'page', page, x0, x1, y, size, text }: lines like this one, here, are left out. */
+function peAnalyse(doc, opts, rules) {
+  const { pages, B, labels } = doc;
+  const folios = rules.filter(r => r.kind === 'folio'), drops = rules.filter(r => r.kind === 'drop');
   pages.forEach(p => {
     const edge = Math.max(p.H * 0.08, 40);
-    p.lines.forEach(ln => { ln.zone = ln.size <= B * 1.12 ? (ln.y < edge ? 'head' : ln.y > p.H - edge ? 'foot' : '') : ''; });
+    p.lines.forEach(ln => { ln.running = false; ln.taught = false; ln.zone = ln.size <= B * 1.12 ? (ln.y < edge ? 'head' : ln.y > p.H - edge ? 'foot' : '') : ''; });
     // the top line, with the page number at one end and a gap below it, is a running head even when it is found only once
     const byY = p.lines.slice().sort((a, b) => a.y - b.y), t = byY[0], u = byY[1];
     if (t && t.zone === 'head' && t.text.length < 90 && /^\s*(\d{1,4}|[ivxlcdm]{1,7})\s+\S|\S\s+(\d{1,4}|[ivxlcdm]{1,7})\s*$/i.test(t.text) && (!u || u.y - t.y > t.size * 1.6)) t.running = true;
+    // taught: lines like a line the person left out, in the same place
+    for (const r of drops) {
+      if (r.scope === 'page' && r.page !== p.n) continue;
+      for (const ln of p.lines) {
+        const near = Math.abs(ln.y - r.y) < Math.max(ln.size, r.size) * 1.2 && ln.x0 < r.x1 + 20 && ln.x1 > r.x0 - 20 && Math.abs(ln.size - r.size) < 1;
+        if (near && (r.scope === 'page' || peLike(ln.text, r.text) >= 0.4)) { ln.zone = ln.zone || (ln.y < p.H / 2 ? 'head' : 'foot'); ln.running = true; ln.taught = 'drop'; }
+      }
+    }
+    // taught: where the page number stands (left-hand and right-hand pages apart; a parity not taught tries the other's place, and its mirror)
+    if (folios.length) {
+      const own = folios.filter(r => r.parity === p.n % 2);
+      const tries = own.length ? own : folios.flatMap(r => [r, Object.assign({}, r, { x: p.W - r.x })]);
+      p.taughtFolio = null;
+      for (const r of tries) {
+        for (const ln of p.lines) {
+          const it = ln.items.find(i => PE_FOLIO.test(i.s.trim()) && Math.abs(i.x + i.w / 2 - r.x) < Math.max(14, r.size * 2) && Math.abs(i.y - r.y) < Math.max(i.size, r.size) * 1.3);
+          if (!it) continue;
+          p.taughtFolio = it.s.trim();
+          // the line it stands in is a running head or foot when it stands near the edge, or is only the number
+          if (PE_FOLIO.test(ln.text.trim()) || ln.y < p.H * 0.15 || ln.y > p.H * 0.85) { ln.zone = ln.zone || (ln.y < p.H / 2 ? 'head' : 'foot'); ln.running = true; ln.taught = 'folio'; }
+          break;
+        }
+        if (p.taughtFolio) break;
+      }
+    }
   });
   pgRunning(pages);
-  const source = pgLabelPages(pages, labels, opts);
-  return { pdf, pages, B, outline, meta, source, labels };
+  if (folios.length) pages.forEach(p => { p.folios = p.taughtFolio ? [p.taughtFolio] : []; });
+  doc.source = pgLabelPages(pages, folios.length && !(opts.pdfPage && opts.printedPage) ? null : labels, opts);
+  if (folios.length) doc.source = doc.source.replace('from the page numbers in the margins', 'from the page numbers where you showed them');
+  return doc;
 }
 
 // ------------------------------------------------------------------ structure
@@ -277,6 +333,10 @@ function peBlocks(doc) {
     return allBold && alone && ln.x1 < e.R - 2 * B && !/[.,;]$/.test(ln.text) && /\p{L}/u.test(ln.text);
   };
 
+  // the book's own words, to tell a hyphen that breaks a word at the line's end from a real one ("self-evident")
+  const vocab = new Set();
+  pages.forEach(p => p.body.forEach(l => { const ws = l.text.toLowerCase().match(/\p{L}+(?:[-‐]\p{L}+)*/gu) || []; ws.slice(0, /[-‐­]$/.test(l.text) ? -1 : undefined).forEach(w => vocab.add(w.replace(/‐/g, '-'))); }));
+  const keepHyphen = (before, after) => { const a = before.toLowerCase(), b = after.toLowerCase(); return !vocab.has(a + b) && vocab.has(a + '-' + b); };
   const blocks = [];
   const notes = [];   // footnotes: { page, mark, runs }
   let pendingPages = [];   // markers waiting for the next thing on a page (blank pages before it)
@@ -300,8 +360,9 @@ function peBlocks(doc) {
       // a word broken over the lines with a hyphen (the hyphen may be a run of its own)
       const texts = blk.runs.filter(r => r.s != null && r.s !== ''), lt = texts[texts.length - 1], pt = texts[texts.length - 2];
       const lower = firstItem && /^\p{Ll}/u.test(firstItem.s);
-      if (lower && /\p{L}[-‐­]$/u.test(lt.s)) { lt.s = lt.s.slice(0, -1); joined = true; }
-      else if (lower && /^[-‐­]$/.test(lt.s) && pt && /\p{L}$/u.test(pt.s)) { lt.s = ''; joined = true; }
+      const nextWord = ((firstItem && firstItem.s.match(/^\p{L}+/u)) || [''])[0];
+      if (lower && /\p{L}[-‐­]$/u.test(lt.s)) { if (!keepHyphen((lt.s.match(/(\p{L}+)[-‐­]$/u) || ['', ''])[1], nextWord)) lt.s = lt.s.slice(0, -1); else lt.s = lt.s.slice(0, -1) + '-'; joined = true; }
+      else if (lower && /^[-‐­]$/.test(lt.s) && pt && /\p{L}$/u.test(pt.s)) { lt.s = keepHyphen((pt.s.match(/(\p{L}+)$/u) || ['', ''])[1], nextWord) ? '-' : ''; joined = true; }
       else blk.runs.push({ s: ' ' });
     }
     // gaps inside the line
@@ -459,6 +520,13 @@ function peBlocks(doc) {
         start('h', ln, { size: s, bold: ln.items.every(it => it.b || !it.s.trim()), top: ln.y, pdfPage: p.n });
         continue;
       }
+      // a note in the margin (outside the text block): its own little block, and the paragraph goes on
+      if (!e.guess && (ln.x1 < e.L - 6 || ln.x0 > e.R + 6) && ln.text.length < 200) {
+        const last = blocks[blocks.length - 1], pl = last && last.kind === 'margin' && last.lines[last.lines.length - 1];
+        if (pl && pl.page === p.n && ln.y - pl.y < ln.size * 1.8) append(last, ln);
+        else { const keep = para; const m = Object.assign({ kind: 'margin', runs: [], lines: [], page: p.n }); append(m, ln); blocks.push(m); para = keep; }
+        continue;
+      }
       const indent = ln.x0 - e.L;
       const bullet = PE_BULLET.exec(ln.text) || ln.dot;
       // does this line go on with the paragraph before?
@@ -532,7 +600,8 @@ function peBlocks(doc) {
     const right = full.length ? e.R - Math.max(...full.map(l => l.x1)) : 0;
     if (left > 1.2 * b.size && (right > 1.2 * b.size || b.size < B * 0.97 || b.lines.length === 1)) {
       const centred = b.lines.every(l => Math.abs((l.x0 - e.L) - (e.R - l.x1)) < b.size * 1.5) && b.lines.length <= 4;
-      b.kind = centred ? 'center' : 'quote';
+      const flushRight = !centred && b.lines.length <= 3 && b.lines.every(l => Math.abs(e.R - l.x1) < b.size * 0.8 && l.x0 - e.L > (e.R - e.L) * 0.3);   // an epigraph's source, a signature
+      b.kind = centred ? 'center' : flushRight ? 'right' : 'quote';
     }
     b.indented = ln0.x0 - e.L > 0.6 * b.size && b.kind === 'p';
   }
@@ -659,6 +728,21 @@ function peChapters(doc, st, opts) {
   }));
   notes.forEach(n => { if (!n.id) n.id = 'fn' + (++nid); });
 
+  // page references as links to the page markers: "see p. 45", the contents' page numbers, the index's
+  const labels = new Set(); blocks.forEach(b => b.runs.forEach(r => { if (r.page && r.page.label) labels.add(r.page.label); }));
+  const pid = l => 'page-' + l.replace(/[^A-Za-z0-9]/g, '_');
+  const linkPages = (html, mode) => {
+    let inA = 0;
+    return html.split(/(<[^>]+>)/).map(seg => {
+      if (seg.startsWith('<')) { if (/^<a[\s>]/i.test(seg)) inA++; else if (/^<\/a>/i.test(seg)) inA = Math.max(0, inA - 1); return seg; }
+      if (inA || !seg.trim()) return seg;
+      const a = l => labels.has(l) ? `<a href="#${pid(l)}">${l}</a>` : l;
+      if (mode === 'text') return seg.replace(/\b(pp?\.|pages?|sidene?|s\.)(\s|&nbsp;| )?(\d{1,4}|[ivxlcdm]{1,6})\b/gi, (m0, w, sp, n) => labels.has(n) ? `${w}${sp || ''}${a(n)}` : m0);
+      if (mode === 'toc') return seg.replace(/(^|\s)(\d{1,4}|[ivxlcdm]{1,7})(\s*)$/i, (m0, pre, n, post) => pre + a(n) + post);
+      if (mode === 'index') return seg.replace(/(^|[\s,;–-])(\d{1,4})\b/g, (m0, pre, n) => pre + a(n));
+      return seg;
+    }).join('');
+  };
   const pagesUsed = new Map();
   let fig = 0;
   const chapters = [];
@@ -669,7 +753,7 @@ function peChapters(doc, st, opts) {
         let id = 'page-' + pg.label.replace(/[^A-Za-z0-9]/g, '_');
         const n = (pagesUsed.get(id) || 0) + 1; pagesUsed.set(id, n); if (n > 1) id += '-' + n;
         pageList.push([pg.label, id, pg.n]);
-        return `<span class="pagenum" epub:type="pagebreak" role="doc-pagebreak" id="${id}" aria-label="${peEsc(pg.label)}" data-page="${peEsc(pg.label)}">${peEsc(opts.label || '')}${peEsc(pg.label)}</span>`;
+        return `<span class="pagenum" epub:type="pagebreak" role="doc-pagebreak" id="${id}" aria-label="${peEsc(pg.label)}" data-page="${peEsc(pg.label)}" data-pdf="${pg.n}">${peEsc(opts.label || '')}${peEsc(pg.label)}</span>`;
       },
       ref: r => {
         const n = noteFor.get(r);
@@ -702,6 +786,8 @@ function peChapters(doc, st, opts) {
         if (prevQ) html[html.length - 1] = html[html.length - 1].replace(/<\/blockquote>$/, `<p>${inner()}</p></blockquote>`);
         else html.push(`<blockquote><p>${inner()}</p></blockquote>`);
       } else if (b.kind === 'center') html.push(`<p class="center">${inner()}</p>`);
+      else if (b.kind === 'right') html.push(`<p class="right">${inner()}</p>`);
+      else if (b.kind === 'margin') html.push(`<aside class="marginnote">${inner()}</aside>`);
       else if (b.kind === 'p') html.push(`<p${b.indented ? '' : ' class="noindent"'}>${inner()}</p>`);
       else if (b.kind === 'fig') {
         const name = `fig-${String(++fig).padStart(3, '0')}`;
@@ -718,6 +804,10 @@ function peChapters(doc, st, opts) {
       }
     }
     if (list) html.push('</ul>');
+    // page references become links (the contents and the index have numbers alone)
+    const kindOfPart = /^\s*((table of )?contents|innhold(sliste)?|indhold)\b/i.test(title || firstHead || pt.title || '') ? 'toc'
+      : /^\s*((subject |name |author )?index|register|stikkord(register)?|personregister|saksregister)\b/i.test(title || firstHead || pt.title || '') ? 'index' : 'text';
+    for (let k = 0; k < html.length; k++) if (!/^<h\d/.test(html[k].replace(/^(<span class="pagenum"[^>]*>[^<]*<\/span>)+/, ''))) html[k] = linkPages(html[k], kindOfPart);
     if (chNotes.length) {
       html.push('<section class="endnotes" epub:type="footnotes" role="doc-endnotes">' + chNotes.map(n =>
         `<aside class="note" epub:type="footnote" role="doc-footnote" id="${n.id}"><p><a class="note-label" href="#${n.ref.id}">${peEsc(n.mark)}</a>${peRunsHtml(n.runs, { marker: () => '', ref: r => `<sup>${peEsc(r.ref)}</sup>` })}</p></aside>`).join('') + '</section>');
@@ -747,6 +837,8 @@ function peCellRuns(items) {
 const PE_CSS = `
 p.noindent { text-indent: 0; }
 p.center { text-align: center; text-indent: 0; margin: .4em 0; }
+p.right { text-align: right; text-indent: 0; margin: .3em 0; }
+aside.marginnote { float: right; clear: right; width: 30%; margin: .2em 0 .6em 1em; padding-left: .6em; border-left: 2px solid #ccc; font-size: .8em; line-height: 1.35; text-align: left; }
 code { font-family: Menlo, Consolas, monospace; font-size: .9em; }
 .table-wrap { overflow-x: auto; }
 `;
@@ -805,7 +897,7 @@ async function pePdfToEpub(pdfData, opts, progress = () => {}) {
 /** Writes the EPUB. meta: { title, authors, lang?, publisher?, date? } → { blob, pages: [{ label, pdfPage, href }] } */
 async function peWrite(result, meta, opts, progress = () => {}) {
   const { doc, st, chapters } = result;
-  const list = await peImages(doc, st, progress);
+  const list = result.images || await peImages(doc, st, progress);
   progress('Writing the EPUB…');
   const lang = meta.lang || peLanguage(doc);
   const chs = chapters.map((c, i) => {
@@ -870,144 +962,5 @@ async function peSaveToBook(docId, file, made, pdf, opts, status) {
   return { added, mapKept: kept };
 }
 
-function pdfToEpubDialog() {
-  const opts = {
-    showPages: localGet('ml.pg.show', '0') === '1', label: localGet('ml.wc.label', 'p. '),
-    toLibrary: localGet('ml.wc.lib', '1') === '1', download: localGet('ml.wc.dl', '0') === '1',
-    makeMain: false, pdfPage: '', printedPage: '',
-  };
-  let pdfFile = null, result = null, stop = { stop: false };
-  const bytesOf = async f => {
-    if (!f.lib) return f.arrayBuffer();
-    const r = await fetch(`/api/doc/${f.docId}/files?rel=${encodeURIComponent(f.rel)}`, { credentials: 'same-origin' });
-    if (!r.ok) throw new Error(`Could not fetch “${f.name}” from the tablet (${r.status}).`);
-    return r.arrayBuffer();
-  };
-  modal((box, close) => {
-    box.style.width = '760px';
-    const status = h('div', { class: 'muted wc-status' });
-    const out = h('div', { class: 'pg-result' });
-    const go = h('button', { class: 'btn fill', disabled: true }, 'Convert');
-    const save = h('button', { class: 'btn fill', hidden: true }, 'Save the EPUB');
-    const slots = h('div', { class: 'pg-slots' });
-    const optsBox = h('div');
-    const pick = h('input', { type: 'file', accept: '.pdf,application/pdf', hidden: true });
-    pick.addEventListener('change', () => { if (pick.files[0]) { pdfFile = pick.files[0]; result = null; draw(); } pick.value = ''; });
-    const addFiles = fs => { const f = fs.find(x => /\.pdf$/i.test(x.name)); if (!f) { toast('Choose a PDF.'); return; } pdfFile = f; result = null; draw(); };
-    // ---- from the library: a book's PDF
-    const libQ = h('input', { placeholder: 'Find a book in the library…', type: 'search' });
-    const libHits = h('div', { class: 'pg-hits' });
-    const pickItem = async d => {
-      clear(libHits); libQ.value = d.title;
-      try {
-        const fl = await api(`doc/${d.id}/files`);
-        const pf = (fl.files || []).filter(x => !x.dir && x.readable && x.kind === 'PDF').sort((a, b) => b.main - a.main)[0];
-        if (pf) pdfFile = { lib: true, docId: d.id, rel: pf.rel, name: pf.name, title: d.title, author: d.author || '' };
-        else toast(`“${d.title}” has no PDF: choose one below.`, 4000);
-      } catch (e) { toast(e.message || String(e)); }
-      result = null; draw();
-    };
-    libQ.addEventListener('input', () => {
-      const q = libQ.value.trim().toLowerCase();
-      clear(libHits);
-      if (q.length < 2) return;
-      const docs = ((typeof state !== 'undefined' && state.docs) || []).filter(d => !/^(FOLDER|ZOTERO)$/i.test(d.fileType || '') && (d.title || '').toLowerCase().includes(q)).slice(0, 8);
-      libHits.append(...(docs.length ? docs.map(d => h('div', { class: 'pg-hit', onclick: () => pickItem(d) }, h('b', null, d.title), h('span', { class: 'muted' }, [d.author, d.fileType].filter(Boolean).join(' · '))))
-        : [h('div', { class: 'pg-hit muted' }, 'No book by that name.')]));
-    });
-    const libBox = h('div', { class: 'pg-lib' }, h('span', { class: 'label' }, 'From the library'), h('div', { class: 'pg-libq' }, libQ, libHits));
-    const chip = (label, on, fn, tip) => h('button', { class: 'chip' + (on() ? ' on' : ''), title: tip || null, onclick: () => { fn(); draw(); } }, label);
-    const num = (val, set, ph) => { const i = h('input', { value: val, placeholder: ph, style: { width: '56px' }, inputmode: 'numeric' }); i.addEventListener('input', () => { set(i.value.trim()); result = null; drawResult(); }); return i; };
-    const draw = () => {
-      clear(slots).append(h('div', { class: 'pg-slot' + (pdfFile ? ' on' : ''), onclick: () => pick.click() }, h('b', null, 'PDF with a text layer'),
-        h('span', null, pdfFile ? (pdfFile.lib ? `${pdfFile.name} · in “${pdfFile.title}”` : pdfFile.name) : 'Choose, or drop here')));
-      clear(optsBox).append(
-        h('div', { class: 'wc-row' }, h('span', { class: 'label' }, 'Printed pages'),
-          h('span', { class: 'muted', style: { fontSize: '12px' } }, 'Found in the PDF. If they come out wrong: PDF page'), num(opts.pdfPage, v => { opts.pdfPage = v; }, '12'),
-          h('span', { class: 'muted', style: { fontSize: '12px' } }, 'is printed page'), num(opts.printedPage, v => { opts.printedPage = v; }, '1')),
-        h('div', { class: 'wc-row' }, h('span', { class: 'label' }, 'In the text'),
-          chip('Show page numbers', () => opts.showPages, () => { opts.showPages = !opts.showPages; localSet('ml.pg.show', opts.showPages ? '1' : '0'); }, 'Off: the pages are marked invisibly; the reader still knows them (go to page, notes, citations, the printed-book look)'),
-          opts.showPages ? (() => { const i = h('input', { value: opts.label, style: { width: '60px' } }); i.addEventListener('input', () => { opts.label = i.value; localSet('ml.wc.label', i.value); }); return i; })() : null),
-        pdfFile && pdfFile.lib
-          ? h('div', { class: 'wc-row' }, h('span', { class: 'label' }, 'Then'),
-            h('span', { class: 'muted', style: { fontSize: '12px' } }, 'Added to the book beside the PDF.'),
-            chip('Make it the main file', () => opts.makeMain, () => { opts.makeMain = !opts.makeMain; }, 'The book opens in the EPUB. Leave it off until you have looked at it; you can make it the main file later in the book\'s files.'),
-            h('span', { class: 'spacer' }),
-            chip('Download', () => opts.download, () => { opts.download = !opts.download; localSet('ml.wc.dl', opts.download ? '1' : '0'); }))
-          : h('div', { class: 'wc-row' }, h('span', { class: 'label' }, 'Then'),
-            chip('Add to the library', () => opts.toLibrary, () => { opts.toLibrary = !opts.toLibrary; localSet('ml.wc.lib', opts.toLibrary ? '1' : '0'); }, 'A new book with the PDF and the EPUB as its two editions'),
-            opts.toLibrary ? chip('Make the EPUB the main file', () => opts.makeMain, () => { opts.makeMain = !opts.makeMain; }) : null,
-            h('span', { class: 'spacer' }),
-            chip('Download', () => opts.download, () => { opts.download = !opts.download; localSet('ml.wc.dl', opts.download ? '1' : '0'); })));
-      go.disabled = !pdfFile;
-      drawResult();
-    };
-    const drawResult = () => {
-      clear(out);
-      save.hidden = !result;
-      go.textContent = result ? 'Convert again' : 'Convert';
-      if (!result) return;
-      const { doc, st, chapters } = result;
-      const count = k => st.blocks.filter(b => b.kind === k).length;
-      const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
-      const pages = chapters.reduce((n, c) => n + c.pageList.length, 0);
-      const scans = doc.pages.filter(p => p.scan).length, glyphless = doc.pages.filter(p => p.glyphless).length;
-      out.append(h('div', { class: 'pg-sum' },
-        h('b', null, `${chapters.length} ${chapters.length === 1 ? 'part' : 'parts'}, ${pages} printed pages`), h('span', null, ` · numbers ${doc.source}`),
-        h('div', null, [n(count('h'), 'heading'), n(count('p') + count('quote') + count('li') + count('center'), 'paragraph'), count('table') ? n(count('table'), 'table') : '', count('fig') ? n(count('fig'), 'picture') : '', st.notes.length ? n(st.notes.length, 'note') : ''].filter(Boolean).join(' · ')),
-        scans ? h('div', { class: 'muted' }, `${scans} scanned ${scans === 1 ? 'page comes' : 'pages come'} in as ${scans === 1 ? 'a picture' : 'pictures'} of the page.`) : null,
-        glyphless > doc.pages.length / 2 ? h('div', { class: 'pg-warn' }, 'This looks like a scanned book with a text layer from text recognition: the text may have its mistakes.') : null),
-        h('div', { class: 'pe-parts' }, chapters.map(c => h('div', { class: 'pe-part' }, h('b', null, c.title || '(untitled)'),
-          h('span', { class: 'muted' }, c.pageList.length > 1 ? `pp. ${c.pageList[0][0]}–${c.pageList[c.pageList.length - 1][0]}` : c.pageList.length ? `p. ${c.pageList[0][0]}` : '')))));
-    };
-    go.addEventListener('click', async () => {
-      go.disabled = true; result = null; drawResult();
-      try {
-        status.textContent = pdfFile.lib ? 'Fetching the PDF…' : 'Reading the PDF…';
-        const data = await bytesOf(pdfFile);
-        stop = { stop: false };
-        result = await pePdfToEpub(data, Object.assign({ stop }, opts), m => { status.textContent = m; });
-        status.textContent = '';
-      } catch (e) { console.error(e); status.textContent = e.message || String(e); result = null; }
-      go.disabled = false; drawResult();
-    });
-    save.addEventListener('click', async () => {
-      save.disabled = true;
-      const say = m => { status.textContent = m; };
-      try {
-        const fallback = pdfFile.lib ? pdfFile.title : pdfFile.name.replace(/\.pdf$/i, '');
-        const meta = peMeta(result.doc, fallback, pdfFile.lib ? pdfFile.author : '');
-        if (pdfFile.lib && pdfFile.title) meta.title = pdfFile.title;   // the library's own title for its book
-        const made = await peWrite(result, meta, opts, say);
-        made.source = result.doc.source;
-        const name = (pdfFile.lib ? pdfFile.name : pdfFile.name).replace(/\.pdf$/i, '') + '.epub';
-        const file = new File([made.blob], name, { type: 'application/epub+zip' });
-        if (opts.download) { const a = h('a', { href: URL.createObjectURL(file), download: file.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
-        let msg = `Made “${file.name}” (${made.pages.length} printed pages)`;
-        if (pdfFile.lib) {
-          const r = await peSaveToBook(pdfFile.docId, file, made, pdfFile, opts, say);
-          msg = `Added “${r.added.name}” to “${pdfFile.title}” as another edition` + (opts.makeMain ? ', now its main file' : '') + (r.mapKept ? '' : ' (the book\'s page map was made from another PDF and is kept)');
-        } else if (opts.toLibrary) {
-          say('Adding the PDF to the library…');
-          const r = await fetch(`/api/upload?name=${encodeURIComponent(pdfFile.name)}&category=BOOK`, { method: 'POST', credentials: 'same-origin', headers: { 'X-Marginalia': '1', 'Content-Type': 'application/octet-stream' }, body: pdfFile });
-          if (r.status === 401) { showLogin(); throw new Error('Please sign in.'); }
-          let d = {}; try { d = await r.json(); } catch (_) {}
-          if (!r.ok) throw new Error(d.error || 'The tablet said ' + r.status);
-          const fl = await api(`doc/${d.id}/files`);
-          const pf = (fl.files || []).find(f => f.main) || (fl.files || []).find(f => f.kind === 'PDF') || { rel: pdfFile.name, name: pdfFile.name };
-          await peSaveToBook(d.id, file, made, pf, opts, say);
-          msg = `Added “${meta.title}” to the library with its PDF and EPUB`;
-        }
-        if (typeof refreshAfterUpload === 'function' && (pdfFile.lib || opts.toLibrary)) refreshAfterUpload();
-        toast(msg, 6000);
-        close();
-      } catch (e) { console.error(e); status.textContent = 'Could not save the EPUB: ' + (e.message || e); save.disabled = false; }
-    });
-    box.append(h('h2', null, 'Convert books'), convertTabs('pdf', close),
-      h('p', { class: 'muted', style: { fontSize: '13px' } }, 'A PDF becomes an EPUB that keeps its headings, italics, notes, tables and pictures, with a page marker at the first word of every printed page. It opens quickly on the tablet, and the reader can show the printed pages. It is saved beside the PDF as another edition. For PDFs with a text layer; scanned pages come in as pictures for now.'),
-      pick, libBox, slots, optsBox, status, out,
-      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), go, save));
-    draw();
-    wcDropTarget = addFiles;
-  }, () => { wcDropTarget = null; stop.stop = true; if (result && result.doc && result.doc.pdf) result.doc.pdf.destroy().catch(() => {}); });
-}
+/** The PDF → EPUB conversion has a page of its own now: the book workshop (workshop.js). */
+function pdfToEpubDialog() { location.hash = '#/workshop'; }

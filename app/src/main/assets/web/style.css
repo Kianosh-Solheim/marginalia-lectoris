@@ -1668,8 +1668,6 @@ html[data-theme="dark"] mark.audio-hit { border-bottom-color: #eee; }
 .pg-slot.on { border-style: solid; border-color: var(--ink); }
 .pg-slot span { font-size: 12px; color: var(--grey); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pg-result { margin-top: 8px; }
-.pe-parts { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--rule); }
-.pe-part { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--rule); }
 .pg-sum { font-size: 13px; line-height: 1.5; padding: 8px 0; border-top: 1px solid var(--rule); }
 .pg-list { max-height: 240px; overflow: auto; border: 1px solid var(--rule); }
 .pg-item { display: grid; grid-template-columns: 64px 1fr 1fr; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--rule); font-size: 12px; }
@@ -1749,3 +1747,37 @@ main.trash { max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; }
 .rside .njump { width: 100%; box-sizing: border-box; border: 1px solid var(--ink); padding: 8px 10px; font: inherit; font-size: 13px; margin: 0 0 6px; background: var(--paper); color: var(--ink); }
 /* Settings: Find a setting */
 .set-find { width: 100%; max-width: 420px; box-sizing: border-box; border: 1px solid var(--ink); padding: 8px 10px; font: inherit; font-size: 14px; margin: 0 0 16px; background: var(--paper); color: var(--ink); }
+
+/* ---- the book workshop (workshop.js) */
+main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ws-top { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--ink); flex-wrap: wrap; }
+.ws-title { font-family: var(--serif, Georgia, serif); font-size: 17px; margin-right: 6px; }
+.ws-libq { flex: 0 1 240px; }
+.ws-src { font-size: 12px; color: var(--grey); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-status { font-size: 12px; flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-savewrap { position: relative; }
+.ws-savepop { position: absolute; right: 0; top: 100%; margin-top: 6px; z-index: 40; width: 340px; display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--paper); border: 1px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); font-size: 13px; }
+.ws-cols { flex: 1; min-height: 0; display: flex; }
+.ws-left, .ws-right { flex: 1 1 50%; min-width: 0; display: flex; flex-direction: column; }
+.ws-left { border-right: 1px solid var(--ink); }
+.ws-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--rule); font-size: 12px; flex-wrap: wrap; }
+.ws-bar .btn.quiet { padding: 2px 8px; }
+.ws-hint { font-size: 12px; padding: 6px 12px; background: #fff8d6; color: #5a4a00; border-bottom: 1px solid var(--rule); }
+.ws-rules { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border-bottom: 1px solid var(--rule); }
+.ws-rules[hidden], .ws-hint[hidden] { display: none; }
+.ws-rule { font-size: 11px; display: inline-flex; align-items: center; gap: 6px; }
+.ws-rule button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 13px; padding: 0 2px; }
+.ws-pdf { flex: 1; min-height: 0; overflow: auto; background: var(--wash, #f0f0f2); padding: 14px; position: relative; }
+.ws-pagebox { position: relative; margin: 0 auto; box-shadow: 0 1px 6px rgba(0,0,0,.18); background: #fff; }
+.ws-pagebox canvas { display: block; }
+.ws-overlay { position: absolute; inset: 0; pointer-events: none; }
+.ws-overlay.teach { pointer-events: auto; }
+.ws-line { position: absolute; box-sizing: border-box; }
+.ws-line.out { background: rgba(220, 40, 40, .12); outline: 1px dashed rgba(200, 30, 30, .7); }
+.ws-line.out.taught { background: rgba(40, 140, 60, .14); outline-color: rgba(30, 120, 50, .8); }
+.ws-overlay.teach .ws-line { cursor: pointer; }
+.ws-overlay.teach .ws-line:hover { outline: 2px solid #1d5fbf; background: rgba(29, 95, 191, .1); }
+.ws-pop { position: absolute; z-index: 20; width: 280px; display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--paper); border: 1px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); font-size: 12px; }
+.ws-chap { max-width: 220px; font-size: 12px; }
+.ws-tip { font-size: 11px; }
+.ws-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #e9e9ec; }

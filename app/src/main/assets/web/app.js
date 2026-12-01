@@ -228,6 +228,7 @@ function route() {
   if (parts[0] === 'notes') { state.tab = 'notes'; return showNotes(parts); }
   if (parts[0] === 'settings') { state.tab = 'settings'; return showSettings(); }
   if (parts[0] === 'trash') { state.tab = 'trash'; return showTrash(); }
+  if (parts[0] === 'workshop') return showWorkshop(params);
   if (parts[0] === 'presentations') { state.tab = 'presentations'; return showPresentations(); }
   if (parts[0] === 'zotero') { state.tab = 'zotero'; return showZotero(); }
   if (parts[0] === 'search') { state.tab = 'search'; return showTextSearch(params); }
@@ -313,7 +314,8 @@ function header() {
   file.addEventListener('change', () => { if (file.files.length) uploadFiles([...file.files]); file.value = ''; });
   const more = menuButton('☰', [
     EMBEDDED ? null : ['Tabs', 'Several things open at once, two of them side by side', () => { localSet('ml.tabs', '1'); showWorkspace(location.hash || '#/'); }],
-    ['Convert books', 'Web pages → EPUB or PDF, a PDF → EPUB, or a PDF\'s page numbers into an EPUB', () => convertDialog()],
+    ['Convert books', 'Web pages → EPUB or PDF, or a PDF\'s page numbers into an EPUB', () => convertDialog()],
+    ['Book workshop', 'A PDF → an EPUB, side by side: check it, edit it, save it beside the PDF', () => { location.hash = '#/workshop'; }],
     ['Colours', 'Light, dark, or as the computer has it', () => themeDialog()],
     ['Settings', 'Search, AI, backups, notes export…', () => { location.hash = '#/settings'; }],
     ['Deleted files', 'Removed and replaced files: open, put back, or delete for good', () => { location.hash = '#/trash'; }],
@@ -3283,6 +3285,7 @@ async function openReader(id, params) {
   // "Book": what belongs to the book itself rather than to how it is shown.
   const bookItems = [
     isPdf(d) ? ['Page numbers…', 'Say which printed page a PDF page is; the rest follows', () => { if (ctx.pageNumbers) ctx.pageNumbers(); else toast('The book is still opening'); }] : null,
+    isPdf(d) ? ['Make an EPUB of it…', 'In the book workshop: the PDF beside the EPUB made from it, to check, edit and save as another edition', () => { location.hash = `#/workshop?doc=${d.id}`; }] : null,
     ['Book page', 'Details, chapters and authors, files, citation', () => { location.hash = `#/book/${nav ? nav.id : d.id}`; }],
     ['Its notes', 'This book in the Notes view: overview page, links, export', () => { location.hash = `#/notes/b/${d.id}`; }],
     EMBEDDED ? ['Notes view to the side', 'Open this book’s notes in the other pane', () => parent.postMessage({ ml: 'open', hash: `#/notes/b/${d.id}`, side: true }, location.origin)] : null,

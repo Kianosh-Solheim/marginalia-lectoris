@@ -29,7 +29,7 @@ function paletteActions() {
     ['New writing document', 'Do', async () => { try { const d = await api('writing', { method: 'POST', json: { title: 'Untitled' } }); location.hash = '#/write/' + encodeURIComponent(d.id) + '?new=1'; } catch (e) { fail(e); } }, 'create write'],
     ['Colours: dark', 'Do', theme('dark'), 'theme night mode'], ['Colours: light', 'Do', theme('light'), 'theme day mode'], ['Colours: follow the computer', 'Do', theme('auto'), 'theme auto'],
     ['Convert books: web pages to EPUB or PDF', 'Do', () => convertDialog(), 'convert web pages html singlefile sage oxford cambridge idunn tibi chapter ebook epub pdf page numbers'],
-    ['Convert books: a PDF into an EPUB', 'Do', () => pdfToEpubDialog(), 'convert pdf epub reflow reflowable edition text layer formatting'],
+    ['Book workshop: a PDF into an EPUB', 'Do', () => { location.hash = '#/workshop'; }, 'convert pdf epub reflow reflowable edition text layer formatting workshop edit page numbers running heads'],
     ['Convert books: page numbers from a PDF into an EPUB', 'Do', () => paginateDialog(), 'convert paginate printed pages page numbers epub pdf align page list'],
     ['Keyboard shortcuts', 'Help', () => shortcutsDialog(), 'keys help'],
     ['Sign out', 'Do', async () => { try { await api('logout', { method: 'POST' }); } catch (_) {} showLogin(); }, 'log out'],

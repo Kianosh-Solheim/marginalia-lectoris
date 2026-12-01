@@ -161,7 +161,7 @@ function pgRunning(pages) {
       const running = bare || ln.running || (seen.get(ln.zone + '|' + shape(ln.text)) || 0) >= often;
       if (!running) return true;
       const m = /^\s*(\d{1,4}|[ivxlcdm]{1,7})\b|\b(\d{1,4}|[ivxlcdm]{1,7})\s*$/i.exec(ln.text);
-      if (m) p.folios.push(m[1] || m[2]);
+      if (m) { if (bare) p.folios.unshift(m[1] || m[2]); else p.folios.push(m[1] || m[2]); }   // a number standing alone is the surest
       return false;
     });
     // words, joining a word broken over two lines with a hyphen
@@ -619,7 +619,7 @@ async function pgPaginate(pdfData, epubData, opts, progress = () => {}) {
 /** The two kinds of conversion, as tabs at the top of either dialog. */
 function convertTabs(active, close) {
   const tab = (key, label, open) => h('button', { class: 'chip' + (active === key ? ' on' : ''), onclick: () => { if (active !== key) { close(); open(); } } }, label);
-  return h('div', { class: 'wc-tabs' }, tab('web', 'Web pages → EPUB or PDF', () => convertDialog()), tab('pdf', 'A PDF → EPUB', () => pdfToEpubDialog()), tab('pages', 'Page numbers from a PDF → EPUB', () => paginateDialog()));
+  return h('div', { class: 'wc-tabs' }, tab('web', 'Web pages → EPUB or PDF', () => convertDialog()), tab('pdf', 'A PDF → EPUB (workshop)', () => { location.hash = '#/workshop'; }), tab('pages', 'Page numbers from a PDF → EPUB', () => paginateDialog()));
 }
 
 function paginateDialog() {
