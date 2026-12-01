@@ -1302,6 +1302,15 @@ function peCellRuns(items) {
   return runs;
 }
 
+/** The workshop's styles (alignment, size, spacing, fonts): also put into an EPUB the workshop opened as it was. */
+const PE_STYLE_CSS = `
+.align-left { text-align: left; } .align-center { text-align: center; text-indent: 0; } .align-right { text-align: right; text-indent: 0; } .align-justify { text-align: justify; }
+.size-xs { font-size: .75em; } .size-s { font-size: .875em; } .size-l { font-size: 1.2em; } .size-xl { font-size: 1.5em; }
+.space-before { margin-top: 1.2em; } .space-after { margin-bottom: 1.2em; } p.indent { text-indent: 1.3em; }
+.font-serif { font-family: Georgia, "Times New Roman", serif; } .font-sans { font-family: "Helvetica Neue", Arial, sans-serif; } .font-mono { font-family: Menlo, Consolas, monospace; }
+.font-garamond { font-family: "EB Garamond", Garamond, Georgia, serif; } .font-baskerville { font-family: "Libre Baskerville", Baskerville, Georgia, serif; } .font-inter { font-family: Inter, "Helvetica Neue", Arial, sans-serif; }
+span.smallcaps { font-variant: small-caps; } p.noindent { text-indent: 0; }
+`;
 const PE_CSS = `
 p.noindent { text-indent: 0; }
 p.center { text-align: center; text-indent: 0; margin: .4em 0; }
@@ -1312,11 +1321,7 @@ span.ow { display: inline-block; overflow: hidden; color: transparent; backgroun
 span.owj { white-space: nowrap; }
 span.ow::selection { color: transparent; background: rgba(60, 120, 220, .3); }
 .table-wrap { overflow-x: auto; }
-.align-left { text-align: left; } .align-center { text-align: center; text-indent: 0; } .align-right { text-align: right; text-indent: 0; } .align-justify { text-align: justify; }
-.size-xs { font-size: .75em; } .size-s { font-size: .875em; } .size-l { font-size: 1.2em; } .size-xl { font-size: 1.5em; }
-.space-before { margin-top: 1.2em; } .space-after { margin-bottom: 1.2em; } p.indent { text-indent: 1.3em; }
-.font-serif { font-family: Georgia, "Times New Roman", serif; } .font-sans { font-family: "Helvetica Neue", Arial, sans-serif; } .font-mono { font-family: Menlo, Consolas, monospace; }
-.font-garamond { font-family: "EB Garamond", Garamond, Georgia, serif; } .font-baskerville { font-family: "Libre Baskerville", Baskerville, Georgia, serif; } .font-inter { font-family: Inter, "Helvetica Neue", Arial, sans-serif; }
+${PE_STYLE_CSS}
 `;
 
 /** The fonts the workshop can put into a book (free, SIL Open Font License; the Latin set, with æ, ø and å):

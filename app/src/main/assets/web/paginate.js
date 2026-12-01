@@ -232,7 +232,7 @@ function pgLabelPages(pages, labels, opts) {
 // ------------------------------------------------------------------ the EPUB
 
 /** The EPUB's text in reading order, every word with its place (file, text node, offset). */
-async function pgReadEpub(data) {
+async function pgReadEpub(data, ropts = {}) {
   const zip = await JSZip.loadAsync(data);
   const cont = zip.file('META-INF/container.xml');
   if (!cont) throw new Error('This is not an EPUB (no META-INF/container.xml).');
@@ -259,27 +259,42 @@ async function pgReadEpub(data) {
     const text = await f.async('string');
     let doc = new DOMParser().parseFromString(text, 'application/xhtml+xml'), html = false;
     if (doc.getElementsByTagName('parsererror').length) { doc = new DOMParser().parseFromString(text, 'text/html'); html = true; }
-    // page markers already there (from another edition, or half done) are replaced
-    [...doc.querySelectorAll('[role="doc-pagebreak"], span.pagenum')].concat([...doc.getElementsByTagName('*')].filter(e => /\bpagebreak\b/.test(e.getAttributeNS(PG_OPS, 'type') || e.getAttribute('epub:type') || '')))
-      .forEach(e => { if (e.isConnected) { e.remove(); existing++; } });
-    const fi = files.length;
-    files.push({ path, doc, html, xmlDecl: /^\s*<\?xml/.test(text), changed: existing > 0, spineIndex: it.spineIndex, idref: it.idref });
+    // page markers already there (from another edition, or half done) are replaced; or kept, to be worked on (the workshop)
+    const marks = pgMarkers(doc);
+    if (ropts.keepMarks) existing += marks.length;
+    else marks.forEach(e => { if (e.isConnected) { e.remove(); existing++; } });
+    files.push({ path, doc, html, xmlDecl: /^\s*<\?xml/.test(text), changed: !ropts.keepMarks && existing > 0, spineIndex: it.spineIndex, idref: it.idref, id: it.id });
+  }
+  const nav = [...items.values()].find(x => /\bnav\b/.test(x.props));
+  const ncx = [...items.values()].find(x => x.type === 'application/x-dtbncx+xml');
+  const epub = { zip, opfPath, opfDir, opf, opfText, items, files, words, existing, version: (opf.documentElement.getAttribute('version') || '2.0'),
+    navPath: nav ? pgJoin(opfDir, decodeURIComponent(nav.href)) : null, ncxPath: ncx ? pgJoin(opfDir, decodeURIComponent(ncx.href)) : null };
+  pgIndex(epub);
+  return epub;
+}
+/** A file's page markers: role doc-pagebreak, epub:type pagebreak, or span.pagenum. */
+function pgMarkers(doc) {
+  const out = new Set([...doc.querySelectorAll('[role="doc-pagebreak"], span.pagenum')]);
+  [...doc.getElementsByTagName('*')].forEach(e => { if (/\bpagebreak\b/.test(e.getAttributeNS(PG_OPS, 'type') || e.getAttribute('epub:type') || '')) out.add(e); });
+  return [...doc.getElementsByTagName('*')].filter(e => out.has(e));   // (in the order of the text)
+}
+/** The EPUB's words, in reading order, each with its text node (a marker's own text is not the book's). */
+function pgIndex(epub) {
+  const words = epub.words; words.length = 0;
+  epub.files.forEach((f, fi) => {
+    const doc = f.doc;
     const body = doc.getElementsByTagNameNS('*', 'body')[0] || doc.body || doc.documentElement;
     const tw = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     let n;
     while ((n = tw.nextNode())) {
       const p = n.parentNode;
-      if (p && p.closest && p.closest('script, style, head')) continue;
+      if (p && p.closest && p.closest('script, style, head, [role="doc-pagebreak"], span.pagenum')) continue;
       const v = n.nodeValue;
       PG_TOKEN.lastIndex = 0;
       let m;
       while ((m = PG_TOKEN.exec(v))) { const w = pgWord(m[0]); if (w) words.push({ w, fi, node: n, off: m.index, len: m[0].length }); }
     }
-  }
-  const nav = [...items.values()].find(x => /\bnav\b/.test(x.props));
-  const ncx = [...items.values()].find(x => x.type === 'application/x-dtbncx+xml');
-  return { zip, opfPath, opfDir, opf, opfText, items, files, words, existing, version: (opf.documentElement.getAttribute('version') || '2.0'),
-    navPath: nav ? pgJoin(opfDir, decodeURIComponent(nav.href)) : null, ncxPath: ncx ? pgJoin(opfDir, decodeURIComponent(ncx.href)) : null };
+  });
 }
 
 // ------------------------------------------------------------------ lining the two up
@@ -417,6 +432,11 @@ function pgAlign(pdf, epub) {
 
 /** The EPUB with a page marker where each page begins, and a page list. → Blob */
 async function pgWrite(epub, placements, opts) {
+  pgPlace(epub, placements, opts);
+  return pgPack(epub);
+}
+/** Page markers put in where the pages begin (epub.marks: them in reading order). */
+function pgPlace(epub, placements, opts) {
   const byNode = new Map();
   for (const pl of placements) {
     if (pl.skip) continue;   // left out in the check
@@ -442,6 +462,8 @@ async function pgWrite(epub, placements, opts) {
       mk.setAttribute('role', 'doc-pagebreak');
       mk.setAttribute('aria-label', pl.label);
       mk.setAttribute('title', pl.label);
+      mk.setAttribute('data-page', pl.label);
+      if (pl.pdfPage) mk.setAttribute('data-pdf', pl.pdfPage);
       if (opts.showPages) {
         mk.setAttribute('class', 'pagenum');
         mk.setAttribute('style', 'font-size:.62em;font-weight:600;color:#6b6b6b;white-space:nowrap;padding:0 .25em;margin:0 .15em;border:1px solid #b9b9b9;border-radius:.3em;vertical-align:.15em;font-style:normal;text-indent:0');
@@ -460,7 +482,11 @@ async function pgWrite(epub, placements, opts) {
   }
   marks.sort((a, b) => (a.e - b.e) || (a.k - b.k));
   epub.marks = marks;   // for the page map
-
+}
+/** The EPUB, with the files changed (f.changed), a page list from epub.marks, the package if changed
+   (epub.opfChanged), and files added (epub.extra: path → text or Blob). → Blob */
+async function pgPack(epub) {
+  const marks = epub.marks || [];
   const zip = epub.zip, outFiles = new Map();
   const ser = new XMLSerializer();
   if (!epub.navPath) {
@@ -527,7 +553,9 @@ async function pgWrite(epub, placements, opts) {
     }
     opfText = '<?xml version="1.0" encoding="utf-8"?>\n' + ser.serializeToString(opf).replace(/^<\?xml[^>]*\?>\s*/, '');
   }
+  if (!opfText && epub.opfChanged) opfText = '<?xml version="1.0" encoding="utf-8"?>\n' + ser.serializeToString(epub.opf).replace(/^<\?xml[^>]*\?>\s*/, '');
   if (opfText) outFiles.set(epub.opfPath, opfText);
+  for (const [p, v] of epub.extra || []) outFiles.set(p, v);
 
   // the new EPUB: mimetype first and uncompressed, everything else as it was or as changed
   const out = new JSZip();
