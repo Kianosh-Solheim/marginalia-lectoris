@@ -1332,6 +1332,14 @@ function exitsSection() {
 
 function settingsSlug(name) { return 'set-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-'); }
 
+// Settings are pages: one section is shown at a time. On a narrow screen the list of pages comes
+// first and a page has "← All settings"; on a wide one the list stays on the left. "Find a setting"
+// searches every page at once.
+let settingsPage = null; // the section id shown; null = the list of pages (narrow screens)
+let settingsApply = null;
+const settingsNarrowQuery = window.matchMedia('(max-width: 760px)');
+settingsNarrowQuery.addEventListener('change', () => { if (settingsApply) settingsApply(); });
+
 function renderSettings(main, data) {
   const y = window.scrollY;
   clear(main);
@@ -1339,14 +1347,6 @@ function renderSettings(main, data) {
     try { const d = await api('settings', { method: 'PUT', json: patch }); toast('Saved on the tablet', 1400); return d; }
     catch (e) { fail(e); return null; }
   };
-  const nav = h('nav', { class: 'set-nav' }, data.groups.map(g =>
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById(settingsSlug(g.name)).scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, g.name)),
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById('set-notes-export').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Notes export'),
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById('set-search').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Search'),
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById('set-zotero').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Zotero'),
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById('set-gcal').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Google Calendar'),
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById('set-storage').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Storage & backup'),
-    h('a', { href: '#', onclick: e => { e.preventDefault(); document.getElementById('set-exits').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Why the app closed'));
   const body = h('div', { class: 'set-body' });
   data.groups.forEach(g => {
     const sec = h('section', { class: 'set-group', id: settingsSlug(g.name) }, h('h2', null, g.name));
@@ -1363,23 +1363,45 @@ function renderSettings(main, data) {
   body.appendChild(gcalSettingsSection());
   body.appendChild(storageSection(data.info));
   body.appendChild(exitsSection());
-  // Find a setting (as on the tablet): hides the rows, and then the groups, that do not match.
+  const sections = [...body.querySelectorAll(':scope > section')];
+  if (settingsPage && !sections.some(s => s.id === settingsPage)) settingsPage = null;
+
   const find = h('input', { class: 'set-find', type: 'search', placeholder: 'Find a setting' });
-  find.oninput = () => {
+  const layout = h('div', { class: 'set-layout' });
+  const open = id => { settingsPage = id; find.value = ''; apply(); window.scrollTo(0, 0); };
+  const links = sections.map(sec => h('a', { href: '#', 'data-id': sec.id, onclick: e => { e.preventDefault(); open(sec.id); } },
+    sec.querySelector('h2') ? sec.querySelector('h2').textContent : sec.id));
+  const nav = h('nav', { class: 'set-nav' }, links);
+  const back = h('button', { class: 'btn set-back', onclick: () => { settingsPage = null; apply(); window.scrollTo(0, 0); } }, '← All settings');
+
+  function apply() {
+    const narrow = settingsNarrowQuery.matches;
+    if (!narrow && !settingsPage) settingsPage = sections[0] && sections[0].id;
     const words = find.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const searching = words.length > 0;
+    const listOnly = narrow && !settingsPage && !searching;
+    layout.classList.toggle('narrow', narrow);
+    layout.classList.toggle('list-only', listOnly);
+    layout.classList.toggle('searching', searching);
+    back.hidden = !(narrow && settingsPage && !searching);
+    links.forEach(a => a.classList.toggle('on', !searching && a.dataset.id === settingsPage));
     const hit = el => words.every(w => el.textContent.toLowerCase().includes(w));
-    body.querySelectorAll(':scope > section').forEach(sec => {
+    sections.forEach(sec => {
       const head = sec.querySelector('h2');
       const rows = [...sec.querySelectorAll('.set-row')];
-      if (!words.length) { sec.hidden = false; rows.forEach(r => { r.hidden = false; }); return; }
+      if (!searching) { sec.hidden = listOnly || sec.id !== settingsPage; rows.forEach(r => { r.hidden = false; }); return; }
+      // Find a setting (as on the tablet): hides the rows, and then the sections, that do not match.
       if (head && hit(head)) { sec.hidden = false; rows.forEach(r => { r.hidden = false; }); return; }
       if (rows.length) { let any = false; rows.forEach(r => { r.hidden = !hit(r); any = any || !r.hidden; }); sec.hidden = !any; }
       else sec.hidden = !hit(sec);
     });
-  };
+  }
+  settingsApply = () => { if (main.contains(layout)) apply(); };
+  find.oninput = apply;
+  layout.append(nav, h('div', { class: 'set-page' }, back, body));
   main.append(h('div', { class: 'set-head' }, h('h1', null, 'Settings'),
-    h('p', { class: 'muted' }, 'The same settings as on the tablet. Changes are saved there straight away.'), find),
-    h('div', { class: 'set-layout' }, nav, body));
+    h('p', { class: 'muted' }, 'The same settings as on the tablet. Changes are saved there straight away.'), find), layout);
+  apply();
   window.scrollTo(0, y);
 }
 

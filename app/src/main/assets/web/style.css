@@ -426,8 +426,6 @@ input.tagtype { flex: 1 1 140px; min-width: 120px; border: 0 !important; padding
 .set-key-state.ok { color: var(--ink); }
 @media (max-width: 760px) {
   .set-layout { grid-template-columns: 1fr; }
-  .set-nav { position: static; flex-direction: row; flex-wrap: wrap; }
-  .set-nav a { border-bottom: 0; border-right: 1px solid var(--rule); }
   .set-row { grid-template-columns: 1fr; gap: 6px; }
   .set-key { grid-template-columns: 1fr auto auto; }
   .set-key-name { grid-column: 1 / -1; }
@@ -1746,6 +1744,16 @@ main.trash { max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; }
 /* Notes panel: jump to a note, a page or a tag (same as the tablet) */
 .rside .njump { width: 100%; box-sizing: border-box; border: 1px solid var(--ink); padding: 8px 10px; font: inherit; font-size: 13px; margin: 0 0 6px; background: var(--paper); color: var(--ink); }
 /* Settings: Find a setting */
+/* Settings: one section per page */
+.set-nav a.on { background: var(--ink); color: var(--paper); }
+.set-page { min-width: 0; display: flex; flex-direction: column; gap: 14px; align-items: stretch; }
+.set-back { align-self: flex-start; }
+.set-layout.searching .set-nav a.on { background: none; color: var(--ink); }
+.set-layout.narrow .set-nav { position: static; }
+.set-layout.narrow:not(.list-only) .set-nav { display: none; }
+.set-layout.narrow.list-only .set-page { display: none; }
+.set-layout.narrow .set-nav a { display: flex; justify-content: space-between; padding: 14px 14px; font-size: 13px; }
+.set-layout.narrow .set-nav a::after { content: '›'; }
 .set-find { width: 100%; max-width: 420px; box-sizing: border-box; border: 1px solid var(--ink); padding: 8px 10px; font: inherit; font-size: 14px; margin: 0 0 16px; background: var(--paper); color: var(--ink); }
 
 /* ---- the book workshop (workshop.js) */
