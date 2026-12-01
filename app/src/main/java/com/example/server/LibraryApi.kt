@@ -133,6 +133,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 return HttpResponse.json(out.put("applied", r.total).toString())
             }
             s.firstOrNull() == "dictation" -> return dictationRoute(req, s.drop(1))
+            s.firstOrNull() == "voice" -> return voiceRoute(req, s.drop(1))
             s.firstOrNull() == "lexicon" -> return lexiconRoute(req, s.drop(1))
             s.firstOrNull() == "screen" -> return screenRoute(req, s.drop(1))
             s.firstOrNull() == "relay" -> {
@@ -1179,6 +1180,40 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             } catch (e: IllegalStateException) { throw IllegalArgumentException(e.message ?: "Dictation failed.") }
         }
         return HttpResponse.json(d.json(context).toString()).header("Cache-Control", "no-store")
+    }
+
+    /** Settings → Voice: speech models and read-aloud voices — list, download, cancel, remove, choose, and a preview to play here. */
+    private suspend fun voiceRoute(req: HttpRequest, rest: List<String>): HttpResponse {
+        val sm = com.example.reader.SpeechModels
+        val pv = com.example.reader.PiperVoices
+        if (req.method == "POST") {
+            val b = runCatching { JSONObject(req.bodyText()) }.getOrDefault(JSONObject())
+            val id = b.optString("id")
+            try {
+                when (rest.joinToString("/")) {
+                    "download" -> sm.startDownload(context, id)
+                    "cancel" -> sm.catalog.firstOrNull { it.id == id }?.let { sm.cancel(it) }
+                    "remove" -> withContext(Dispatchers.IO) {
+                        val m = sm.catalog.firstOrNull { it.id == id }
+                        when {
+                            m != null -> sm.remove(context, m)
+                            pv.catalog.any { it.id == id } -> pv.remove(context, id)
+                            else -> throw NoSuchElementException("No such model or voice.")
+                        }
+                    }
+                    "choose" -> {
+                        val v = pv.catalog.firstOrNull { it.id == id } ?: throw NoSuchElementException("No such voice.")
+                        com.example.reader.ReadAloud.setVoice(context, v.lang, v.id); pv.changes.value++
+                    }
+                    "preview" -> {
+                        val f = withContext(Dispatchers.IO) { com.example.reader.VoicePreview.render(context, id, b.optString("text")) }
+                        return HttpResponse.FileBody(f, "audio/wav", null).header("Cache-Control", "no-store")
+                    }
+                    else -> throw NoSuchElementException("No such action.")
+                }
+            } catch (e: IllegalStateException) { throw IllegalArgumentException(e.message ?: "Voice settings failed.") }
+        }
+        return HttpResponse.json(sm.json(context).toString()).header("Cache-Control", "no-store")
     }
 
     private fun recJson(r: com.example.reader.Recordings.Info): JSONObject = JSONObject()

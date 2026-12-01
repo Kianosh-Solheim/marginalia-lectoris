@@ -209,8 +209,8 @@ window.addEventListener('pagehide', () => { if (dictation.active) { try { fetch(
 
 /** Settings → Dictation: who writes what is said (online or the tablet itself), and the offline model. */
 function dictationSettingsSection() {
-  const sec = h('section', { class: 'set-group', id: 'set-dictation' }, h('h2', null, 'Dictation'));
-  const body = h('div'); sec.append(h('p', { class: 'muted', style: { fontSize: '13px' } }, 'The microphone beside a title, a note, a matrix cell or a comment. The tablet listens; the text is written when you stop.'), body);
+  const sec = h('section', { class: 'set-group', id: 'set-voice' }, h('h2', null, 'Voice'));
+  const body = h('div'); sec.append(h('h3', null, 'Dictation'), h('p', { class: 'muted', style: { fontSize: '13px' } }, 'The microphone beside a title, a note, a matrix cell or a comment. The tablet listens; the text is written when you stop.'), body);
   const save = async json => { try { draw(await api('dictation/settings', { method: 'POST', json })); toast('Saved on the tablet', 1400); } catch (e) { fail(e); } };
   const pick = (value, options, onPick) => { const s = h('select', null, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label))); s.addEventListener('change', () => onPick(s.value)); return s; };
   function draw(st) {
@@ -240,5 +240,94 @@ function dictationSettingsSection() {
         pick(st.fast ? 'fast' : 'accurate', [['accurate', 'Accurate (Small, about 180 MB)'], ['fast', 'Fast (Base, about 60 MB)']], v => save({ fast: v === 'fast' }))));
   }
   api('dictation').then(draw).catch(() => body.append(h('p', { class: 'muted' }, 'Needs a newer version of the app on the tablet.')));
+  voiceLibrarySections(sec);
   return sec;
+}
+
+/**
+ * Settings → Voice, the part after Dictation (as on the tablet): the offline speech models, a field to try
+ * dictation in, and the read-aloud voices with a preview played here, on the computer.
+ */
+function voiceLibrarySections(sec) {
+  const models = h('div'), voices = h('div');
+  const trial = h('textarea', { rows: 2, placeholder: 'Click the microphone, speak, click again', style: { width: '100%' } });
+  const samples = {};
+  let timer = 0, audio = null, playing = '';
+  const mb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+  const small = (t, extra) => h('div', { class: 'muted', style: Object.assign({ fontSize: '12px' }, extra || {}) }, t);
+  const act = async (path, json) => { try { draw(await api('voice/' + path, { method: 'POST', json })); } catch (e) { fail(e); } };
+  const stopAudio = () => { if (audio) { audio.pause(); URL.revokeObjectURL(audio.src); audio = null; } playing = ''; };
+  async function preview(v, btn, d) {
+    if (playing === v.id) { stopAudio(); draw(d); return; }
+    stopAudio(); playing = v.id; btn.textContent = 'Preparing…'; btn.disabled = true;
+    try {
+      const r = await fetch('/api/voice/preview', { method: 'POST', credentials: 'same-origin', headers: { 'X-Marginalia': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: v.id, text: samples[v.lang].value }) });
+      if (r.status === 401) { showLogin(); return; }
+      if (!r.ok) { let m = 'Error ' + r.status; try { m = (await r.json()).error || m; } catch (_) {} throw new Error(m); }
+      if (playing !== v.id) return;
+      audio = new Audio(URL.createObjectURL(await r.blob()));
+      audio.onended = () => { stopAudio(); draw(d); };
+      await audio.play();
+    } catch (e) { stopAudio(); fail(e); }
+    draw(d);
+  }
+  function draw(d) {
+    clearTimeout(timer);
+    clear(models); clear(voices);
+    const status = (x, size) => x.downloading != null ? `Downloading… ${Math.round(x.downloading * 100)}%`
+      : x.installed ? `On the tablet · ${mb(x.bytes)}` : `Not downloaded · about ${size} MB`;
+    [['no', 'Norwegian'], ['en', 'English and other languages']].forEach(([lang, name]) => {
+      models.append(h('h4', null, name));
+      d.models.filter(m => m.lang === lang).forEach(m => {
+        const chosen = m.fast === d.fast;
+        models.append(h('div', { class: 'set-row' },
+          h('div', { class: 'set-label' }, h('div', null, m.label + (chosen ? '  ·  chosen for dictation' : '')),
+            small(`${status(m, m.sizeMb)} · ${m.usedFor}`), m.error ? small(m.error, { color: 'var(--danger, #b91c1c)' }) : null),
+          h('div', { class: 'row', style: { gap: '6px' } },
+            m.downloading != null ? h('button', { class: 'btn', onclick: () => act('cancel', { id: m.id }) }, 'Cancel')
+              : m.installed ? h('button', { class: 'btn', onclick: () => confirmBox('Remove this speech model?', `${m.label} is deleted from the tablet (${mb(m.bytes)}). It is downloaded again when it is next needed.`, 'Remove', () => act('remove', { id: m.id })) }, 'Remove')
+              : h('button', { class: 'btn', onclick: () => act('download', { id: m.id }) }, 'Download'))));
+      });
+    });
+    const mTotal = d.models.reduce((a, m) => a + m.bytes, 0);
+    models.append(small(mTotal ? `Speech models on the tablet: ${mb(mTotal)}.` : 'No speech models on the tablet yet.', { marginTop: '6px' }));
+    if (d.busy) models.append(small(d.busy));
+
+    [['en', 'English'], ['no', 'Norwegian']].forEach(([lang, name]) => {
+      voices.append(h('h4', null, name));
+      d.voices.filter(v => v.lang === lang).forEach(v => {
+        const radio = h('input', { type: 'radio', name: 'voice-' + lang, checked: d.chosen[lang] === v.id });
+        radio.addEventListener('change', () => act('choose', { id: v.id }));
+        const btns = h('div', { class: 'row', style: { gap: '6px' } });
+        if (v.installed) {
+          const pb = h('button', { class: 'btn' + (playing === v.id ? ' fill' : '') }, playing === v.id ? 'Stop' : '▶ Preview');
+          pb.onclick = () => preview(v, pb, d);
+          btns.append(pb, h('button', { class: 'btn', onclick: () => confirmBox('Remove this voice?', `${v.label} is deleted from the tablet (${mb(v.bytes)}).`, 'Remove', () => act('remove', { id: v.id })) }, 'Remove'));
+        } else if (v.downloading == null) btns.append(h('button', { class: 'btn', onclick: () => act('download', { id: v.id }) }, 'Download'));
+        voices.append(h('div', { class: 'set-row' },
+          h('label', { class: 'set-label', style: { display: 'flex', gap: '8px', alignItems: 'flex-start' } }, radio,
+            h('span', null, h('div', null, v.label), small(status(v, v.sizeMb)), v.error ? small(v.error, { color: 'var(--danger, #b91c1c)' }) : null)),
+          btns));
+      });
+      if (!samples[lang]) { samples[lang] = h('input', { style: { width: '100%' } }); samples[lang].value = d.samples[lang]; }
+      voices.append(h('div', { class: 'set-row' }, h('div', { class: 'set-label' }, h('div', null, `Preview sentence (${name})`)), samples[lang]));
+    });
+    const vTotal = d.voices.reduce((a, v) => a + v.bytes, 0);
+    voices.append(small((vTotal ? `Voices on the tablet: ${mb(vTotal)}. ` : 'No voices on the tablet yet. ') + `Previews play here, on this computer, at the read-aloud speed (${d.speed}x).`, { marginTop: '6px' }));
+
+    // Downloads run on the tablet; keep the numbers fresh while one is going and the page is open.
+    if ([...d.models, ...d.voices].some(x => x.downloading != null) && document.body.contains(sec))
+      timer = setTimeout(() => api('voice').then(draw).catch(() => {}), 1500);
+  }
+  sec.append(
+    h('h3', null, 'Speech models (offline)'),
+    h('p', { class: 'muted', style: { fontSize: '13px' } }, 'Used when dictation or transcription runs on the tablet. A missing model is still fetched the first time it is needed; here you can fetch it ahead of time or remove it to free space.'),
+    models,
+    h('h3', null, 'Try dictation'),
+    h('div', { class: 'set-row wide' }, withMic(trial), small('Uses the settings above, so you can compare online and offline, or Accurate and Fast. Nothing written here is saved.')),
+    h('h3', null, 'Read aloud'),
+    h('p', { class: 'muted', style: { fontSize: '13px' } }, 'The voices that read books aloud on the tablet. They run on the tablet (Piper), so no text leaves it. The marked voice is used for books in that language.'),
+    voices,
+    small('Voices: Piper (rhasspy), packaged by sherpa-onnx.', { marginTop: '4px' }));
+  api('voice').then(draw).catch(() => models.append(h('p', { class: 'muted' }, 'Needs a newer version of the app on the tablet.')));
 }
