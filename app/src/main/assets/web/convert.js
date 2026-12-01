@@ -383,7 +383,7 @@ h1 + p, h2 + p, h3 + p, h4 + p, h5 + p, h6 + p, blockquote + p, figure + p, .tab
 sup, sub { font-size: .72em; line-height: 0; }
 a { color: #0b5a8c; text-decoration: none; }
 .pagenum { font-size: .62em; font-weight: 600; color: #6b6b6b; text-indent: 0; font-style: normal; white-space: nowrap; padding: 0 .25em; margin: 0 .15em; border: 1px solid #b9b9b9; border-radius: .3em; vertical-align: .15em; }
-body.no-pagenums .pagenum { font-size: 0; padding: 0; margin: 0; border: 0; }   /* hidden, but still in the text, so a reader can go to the page */
+body.folios-hidden .pagenum, body.no-pagenums .pagenum { font-size: 0; padding: 0; margin: 0; border: 0; }   /* hidden, but still in the text, so a reader can go to the page */
 blockquote { margin: 1em 1.6em; font-size: .95em; }
 blockquote p { text-indent: 0; margin-bottom: .4em; }
 p.bibl { text-align: right; font-style: italic; margin-top: .3em; text-indent: 0; }
@@ -471,7 +471,7 @@ async function wcEpub(chs, meta, store, opts) {
   }
   manifest.push('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>');
   spine.push('nav');
-  const bodyClass = opts.showPages ? '' : 'no-pagenums';
+  const bodyClass = opts.showPages ? '' : 'folios-hidden';   // (not a name with "pagenum" in it: readers take such elements for page markers)
   chs.forEach((c, i) => {
     const id = 'chap' + String(i + 1).padStart(2, '0');
     const sem = wcSemantics(c);

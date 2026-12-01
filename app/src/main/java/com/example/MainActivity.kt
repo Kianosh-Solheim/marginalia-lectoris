@@ -315,6 +315,10 @@ fun ReadMarkApp(
         activeDocument != null -> {
             val doc = activeDocument!!
             var readerPlace by remember(doc.id) { mutableStateOf(doc.currentPage to doc.totalPages) }
+            // The book's other edition (a PDF and its EPUB), and the notes of both, through the book's page map.
+            val pageMap by androidx.compose.runtime.produceState<com.example.reader.SharedNotes.PageMap?>(null, doc.id, doc.filePath) { value = com.example.reader.SharedNotes.load(context, doc) }
+            val noteView = remember(activeHighlights, doc.filePath, pageMap) { com.example.reader.SharedNotes.view(context, doc, activeHighlights, pageMap) }
+            val otherEdition = remember(doc.filePath, pageMap) { com.example.reader.SharedNotes.otherEdition(doc, pageMap) }
             val partNav = remember(doc.id, folderVersion) { com.example.reader.FolderBooks.neighbours(doc.id) }
             androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             androidx.compose.runtime.key(doc.id, doc.filePath) {
@@ -323,8 +327,13 @@ fun ReadMarkApp(
                 initialPage = doc.currentPage,
                 initialHighlightRequest = pendingHighlightRequest,
                 onClearInitialHighlightRequest = { viewModel.clearPendingHighlightRequest() },
-                // (Notes made in another file of the item are not drawn in this one.)
-                highlights = remember(activeHighlights, doc.filePath) { activeHighlights.filter { com.example.reader.ItemFiles.noteFile(context, doc.id, it.id) == null } },
+                // Notes made in another file of the item are not drawn in this one, unless it is the other edition of the book.
+                highlights = noteView.notes,
+                sharedNoteHref = { id -> noteView.hrefs[id] },
+                editionSwitchLabel = otherEdition?.second,
+                onSwitchEdition = { label, pdfPage -> viewModel.switchEdition(doc, label, pdfPage) },
+                initialPrintPage = viewModel.pendingPrintPage.collectAsStateWithLifecycle().value,
+                onClearInitialPrintPage = { viewModel.clearPendingPrintPage() },
                 settings = settings,
                 pageTurnTrigger = viewModel.pageTurnTrigger,
                 onNavigateBack = { com.example.reader.ActiveCourse.current.value = null; viewModel.closeDocument() },
@@ -350,7 +359,8 @@ fun ReadMarkApp(
                     )
                 },
                 onUpdateHighlight = { updatedHighlight ->
-                    viewModel.updateHighlight(updatedHighlight)
+                    // a note of the other edition keeps its own place; only what was changed in it is saved
+                    viewModel.updateHighlight(if (updatedHighlight.id in noteView.shared) com.example.reader.SharedNotes.restorePlace(updatedHighlight, activeHighlights.firstOrNull { it.id == updatedHighlight.id }) else updatedHighlight)
                 },
                 onDeleteHighlight = { highlight ->
                     viewModel.deleteHighlight(highlight)

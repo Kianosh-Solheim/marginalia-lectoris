@@ -17,6 +17,12 @@ section.ws-ch + section.ws-ch { border-top: 2px dashed #c4c4c8; margin-top: 26px
 .pagenum.ws-here { background: #ffd84d !important; border-color: #8a6d00 !important; }
 .pagenum[data-hand] { background: #dff3df !important; border-color: #3a8a3a !important; color: #255d25 !important; }
 section.endnotes { font-size: .9em; }
+span.ow { cursor: pointer; }
+span.ow.lc { box-shadow: inset 0 -2px 0 rgba(220, 40, 40, .75); }
+span.ow.ws-fixed { box-shadow: inset 0 -2px 0 rgba(40, 150, 60, .8); }
+body.ws-showtext span.ow { color: #9b1c1c !important; background-image: none !important; width: auto !important; height: auto !important;
+  vertical-align: baseline !important; letter-spacing: 0 !important; overflow: visible !important; line-height: inherit !important; font-family: inherit; }
+body.ws-showtext span.ow.lc { background: #ffe1e1 !important; }
 img { max-width: 100%; }
 ::selection { background: #cfe3ff; }
 `;
@@ -97,6 +103,7 @@ async function showWorkshop(params) {
   const chapSel = h('select', { class: 'ws-chap', title: 'Go to a part of the book' });
   const fmt = (label, tip, fn) => h('button', { class: 'btn quiet', title: tip, onmousedown: e => e.preventDefault(), onclick: () => { fn(); markDirty(); } }, label);
   const exec = (c, v) => { const d = frame.contentDocument; if (d) { d.execCommand('styleWithCSS', false, false); d.execCommand(c, false, v); } };
+  let showTextBtn = null;
   const right = h('div', { class: 'ws-right' },
     h('div', { class: 'ws-bar' }, chapSel,
       h('span', { class: 'rsep' }),
@@ -105,8 +112,12 @@ async function showWorkshop(params) {
       fmt(h('i', null, 'I'), 'Italic (Ctrl+I)', () => exec('italic')), fmt(h('b', null, 'B'), 'Bold (Ctrl+B)', () => exec('bold')),
       h('span', { class: 'rsep' }),
       fmt('↶', 'Undo (Ctrl+Z)', () => exec('undo')), fmt('↷', 'Redo', () => exec('redo')),
+      showTextBtn = h('button', { class: 'chip', hidden: true, title: 'Scanned pages: show the recognised text in place of the print, to read it through (words read with doubt are marked red); click a word to correct it', onclick: () => {
+        const d = frame.contentDocument; if (!d) return;
+        const on = d.body.classList.toggle('ws-showtext'); showTextBtn.classList.toggle('on', on);
+      } }, 'Recognised text'),
       h('span', { class: 'spacer' }),
-      h('span', { class: 'muted ws-tip' }, 'Drag a yellow page label to the word its page begins with.')),
+      h('span', { class: 'muted ws-tip' }, 'Drag a yellow page label to the word its page begins with. Click a scanned word to correct its text.')),
     frame);
   const cols = h('div', { class: 'ws-cols' }, left, right);
   main.append(top, cols);
@@ -190,7 +201,15 @@ async function showWorkshop(params) {
       const d = frame.contentDocument; if (!d) return;
       d.querySelectorAll('img').forEach(im => { const n = (im.getAttribute('src') || '').split('/').pop(); if (imgUrl.has(n)) { im.setAttribute('data-src', im.getAttribute('src')); im.src = imgUrl.get(n); } });
       d.querySelectorAll('.pagenum').forEach(m => { m.setAttribute('contenteditable', 'false'); m.setAttribute('draggable', 'true'); });
-      d.querySelectorAll('span.ow').forEach(x => x.setAttribute('contenteditable', 'false'));   // a scanned word is a picture: it can be deleted or moved, not typed into
+      const scanned = d.querySelectorAll('span.ow');
+      scanned.forEach(x => x.setAttribute('contenteditable', 'false'));   // a scanned word is a picture: it can be deleted or moved, not typed into
+      showTextBtn.hidden = !scanned.length; showTextBtn.classList.remove('on');
+      // a scanned word clicked: its recognised text, to correct (what search, selection and notes see)
+      d.addEventListener('click', e => {
+        const w = e.target.closest && e.target.closest('span.ow'); if (!w) return;
+        e.preventDefault(); e.stopPropagation();
+        fixWord(w);
+      }, true);
       d.querySelectorAll('section.endnotes, aside.note a.note-label').forEach(x => x.setAttribute('contenteditable', 'false'));
       let dragged = null;
       d.addEventListener('dragstart', e => { const m = e.target.closest && e.target.closest('.pagenum'); if (!m) { dragged = null; return; } dragged = m; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); });
@@ -217,6 +236,27 @@ async function showWorkshop(params) {
       d.addEventListener('keydown', e => { if (e.key === 'Escape' && S.mode !== 'read') setMode('read'); });
       showHere();
     };
+  }
+  /** The recognised text of a scanned word, corrected beside its picture. */
+  function fixWord(w) {
+    document.querySelectorAll('.ws-fix').forEach(x => x.remove());
+    const fr = frame.getBoundingClientRect(), r = w.getBoundingClientRect();
+    const pic = w.cloneNode(true); pic.removeAttribute('contenteditable'); pic.className = pic.className.replace(/\b(lc|ws-fixed)\b/g, '');
+    const fontPx = parseFloat(frame.contentWindow.getComputedStyle(w).fontSize) || 17;
+    const picBox = h('div', { class: 'ws-fixpic' }); picBox.style.fontSize = (fontPx * 1.6) + 'px';
+    const style = frame.contentDocument.querySelector('style'); if (style) picBox.append(h('style', null, [...style.sheet.cssRules].filter(x => /^\.sc\d+|^span\.ow\b/.test(x.selectorText || '')).map(x => x.cssText).join('\n')));
+    picBox.append(pic);
+    const inp = h('input', { value: w.textContent, spellcheck: 'false' });
+    const done = ok => {
+      if (ok && inp.value.trim() && inp.value !== w.textContent) { w.textContent = inp.value.trim(); w.classList.remove('lc'); w.classList.add('ws-fixed'); markDirty(); }
+      box.remove(); frame.contentWindow.focus();
+    };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(true); } else if (e.key === 'Escape') done(false); });
+    const box = h('div', { class: 'ws-fix ws-pop' }, h('div', { class: 'muted' }, 'The word as printed, and as read:'), picBox, inp,
+      h('div', { class: 'row', style: { gap: '6px' } }, h('button', { class: 'btn fill', onclick: () => done(true) }, 'Correct'), h('button', { class: 'btn quiet', onclick: () => done(false) }, 'Cancel')));
+    Object.assign(box.style, { position: 'fixed', left: Math.max(8, Math.min(window.innerWidth - 300, fr.left + r.left - 20)) + 'px', top: Math.min(window.innerHeight - 200, fr.top + r.bottom + 8) + 'px' });
+    document.body.append(box);
+    inp.focus(); inp.select();
   }
   chapSel.addEventListener('change', () => {
     const d = frame.contentDocument; const sec = d && d.querySelector(`section.ws-ch[data-ch="${chapSel.value}"]`);
@@ -359,6 +399,7 @@ async function showWorkshop(params) {
       const c = sec.cloneNode(true);
       c.querySelectorAll('.pagenum').forEach(m => { m.removeAttribute('contenteditable'); m.removeAttribute('draggable'); m.removeAttribute('data-hand'); m.classList.remove('ws-here'); m.textContent = (opts.label || '') + (m.getAttribute('data-page') || ''); });
       c.querySelectorAll('[contenteditable]').forEach(x => x.removeAttribute('contenteditable'));
+      c.querySelectorAll('span.ow.lc, span.ow.ws-fixed').forEach(x => x.classList.remove('lc', 'ws-fixed'));
       c.querySelectorAll('img[data-src]').forEach(im => { im.setAttribute('src', im.getAttribute('data-src')); im.removeAttribute('data-src'); });
       const swap = (sel, tag) => c.querySelectorAll(sel).forEach(x => { const y = d.createElement(tag); y.append(...x.childNodes); x.replaceWith(y); });
       swap('i', 'em'); swap('b', 'strong');

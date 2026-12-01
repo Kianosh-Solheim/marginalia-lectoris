@@ -204,6 +204,14 @@ fun ReaderScreen(
     initialHighlightRequest: HighlightEntity? = null,
     onClearInitialHighlightRequest: () -> Unit = {},
     highlights: List<HighlightEntity>,
+    /** Notes made in the book's other edition: the chapter file of this EPUB each one is placed in (see SharedNotes). */
+    sharedNoteHref: (Long) -> String? = { null },
+    /** "PDF" or "EPUB": the book's other edition, a button away; called with the printed page and the PDF page being read. */
+    editionSwitchLabel: String? = null,
+    onSwitchEdition: (printedPage: String, pdfPage: Int) -> Unit = { _, _ -> },
+    /** A printed page to go to once the book has opened (after switching from the other edition). */
+    initialPrintPage: String? = null,
+    onClearInitialPrintPage: () -> Unit = {},
     settings: SettingsEntity,
     pageTurnTrigger: SharedFlow<Int>,
     onNavigateBack: () -> Unit,
@@ -629,6 +637,20 @@ fun ReaderScreen(
         activeEpubPageEquivalentLabel = ""
         activeEpubHasPageListMetadata = false
         targetPrintPageRequest = null
+    }
+    // Opened from the other edition: to the same printed page, once the book is laid out.
+    LaunchedEffect(document.id, initialPrintPage) {
+        val p = initialPrintPage?.trim().orEmpty()
+        if (p.isNotEmpty()) {
+            // asked twice: a request made before the reader is ready is not acted on
+            for (wait in listOf(900L, 1600L)) {
+                kotlinx.coroutines.delay(wait)
+                targetHighlightRequest = null
+                targetPrintPageRequest = p
+                jumpRequestToken++
+            }
+            onClearInitialPrintPage()   // last: it ends this effect
+        }
     }
     var readerThemeSetting by remember(settings) {
         // The tablet offers White and Black only (cream does not show on e-ink); an old Cream reads as White.
@@ -1091,6 +1113,18 @@ fun ReaderScreen(
                     isTtsBarVisible = if (isDaisyDocument) showDaisyAudioBar else showReadAloudBar,
                     isPdfEbookMode = isPdfEbookMode,
                     pageInfoSubtitle = topBarPageSubtitle,
+                    editionSwitchLabel = editionSwitchLabel,
+                    onSwitchEdition = if (editionSwitchLabel != null) {
+                        {
+                            ttsManager.stop()
+                            val pdfPage = if (isPdfDocument) (if (isPdfEbookMode) syncedPdfPageAnchor else currentActivePage) else 0
+                            val printed = if (isPdfDocument) activePdfPrintedPageLabel.trim()
+                                else activeEpubPageEquivalentLabel.ifBlank { runCatching { activeEpubPages.getOrNull(currentActivePage - 1)?.pageEquivalentLabel.orEmpty() }.getOrDefault("") }.trim()
+                            onProgressUpdate(if (isPdfDocument) pdfPage.coerceAtLeast(1) else currentActivePage, (if (isPdfDocument) syncedPdfTotalPages else activeTotalPages).coerceAtLeast(1))
+                            persistFormatting()
+                            onSwitchEdition(printed, pdfPage)
+                        }
+                    } else null,
                     onTogglePdfEbookMode = if (isPdfDocument) {
                         {
                             targetHighlightRequest = null
@@ -1367,7 +1401,7 @@ fun ReaderScreen(
                                     jumpRequestToken = jumpRequestToken,
                                     onFontSizeChange = { fontSizeSp = it; persistFormatting() },
                                     initialHref = startHref,
-                                    highlightHref = { h -> book.fileHrefFor(h.pageNumber) },
+                                    highlightHref = { h -> sharedNoteHref(h.id) ?: book.fileHrefFor(h.pageNumber) },
                                     onPrintPageAnchorChanged = { id ->
                                         id.removePrefix("pdfpage-").toIntOrNull()?.let { p ->
                                             if (p != syncedPdfPageAnchor) {
@@ -1475,6 +1509,7 @@ fun ReaderScreen(
                     androidx.compose.runtime.key(readiumPrintLayoutMode) {
                         com.example.ui.readium.ReadiumEpubReaderContent(
                             document = document,
+                            highlightHref = { h -> sharedNoteHref(h.id) },
                             initialPage = initialPage,
                             isUiVisible = isUiVisible,
                             activeTheme = activeReaderTheme,

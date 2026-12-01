@@ -1781,6 +1781,8 @@ main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column
 .ws-overlay.teach .ws-line { cursor: pointer; }
 .ws-overlay.teach .ws-line:hover { outline: 2px solid #1d5fbf; background: rgba(29, 95, 191, .1); }
 .ws-pop { position: absolute; z-index: 20; width: 280px; display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--paper); border: 1px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); font-size: 12px; }
+.ws-fixpic { padding: 8px 4px; background: #fff; border: 1px solid var(--rule); line-height: 1.2; }
+.ws-fix input { font-size: 15px; }
 .ws-chap { max-width: 220px; font-size: 12px; }
 .ws-tip { font-size: 11px; }
 .ws-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #e9e9ec; }
