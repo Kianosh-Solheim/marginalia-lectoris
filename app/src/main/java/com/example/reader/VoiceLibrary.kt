@@ -103,7 +103,7 @@ object SpeechModels {
         val voice = PiperVoices.catalog.firstOrNull { it.id == id }
         require(model != null || voice != null) { "No such model or voice." }
         if (model != null) inUse()?.let { throw IllegalArgumentException(it) }
-        if (id in downloading.value || id in PiperVoices.downloading.value) return
+        if (id in downloading.value || (voice != null && voice.pkg in PiperVoices.downloading.value)) return
         errors.value = errors.value - id
         scope.launch {
             runCatching { if (model != null) download(app, model) else PiperVoices.install(app, id) }
@@ -122,11 +122,12 @@ object SpeechModels {
         }
         val voices = JSONArray()
         PiperVoices.catalog.forEach { v ->
-            voices.put(JSONObject().put("id", v.id).put("label", v.label).put("lang", v.lang).put("sizeMb", v.sizeMb)
+            voices.put(JSONObject().put("id", v.id).put("label", v.label).put("lang", v.lang).put("sizeMb", v.sizeMb).put("pkg", v.pkg).put("kokoro", v.kokoro)
                 .put("installed", PiperVoices.installed(ctx, v.id)).put("bytes", PiperVoices.bytesOnDevice(ctx, v.id))
-                .put("downloading", PiperVoices.downloading.value[v.id]?.toDouble() ?: JSONObject.NULL).put("error", err[v.id] ?: JSONObject.NULL))
+                .put("downloading", PiperVoices.downloading.value[v.pkg]?.toDouble() ?: JSONObject.NULL)
+                .put("error", (err[v.id] ?: PiperVoices.catalog.filter { it.pkg == v.pkg }.firstNotNullOfOrNull { err[it.id] }) ?: JSONObject.NULL))
         }
-        return JSONObject().put("models", models).put("voices", voices).put("fast", Dictation.fast(ctx)).put("busy", inUse() ?: JSONObject.NULL)
+        return JSONObject().put("models", models).put("voices", voices).put("voicesBytes", PiperVoices.totalBytes(ctx)).put("fast", Dictation.fast(ctx)).put("busy", inUse() ?: JSONObject.NULL)
             .put("chosen", JSONObject().put("en", ReadAloud.voiceFor(ctx, "en")).put("no", ReadAloud.voiceFor(ctx, "no")))
             .put("speed", ReadAloud.savedSpeed(ctx).toDouble())
             .put("samples", JSONObject().put("en", VoicePreview.sample("en")).put("no", VoicePreview.sample("no")))
@@ -166,7 +167,7 @@ object VoicePreview {
             try {
                 check(PiperVoices.installed(app, id)) { "Download the voice first." }
                 engine = PiperVoices.newEngine(app, id)
-                val audio = engine.generate(text.trim().ifBlank { sample(PiperVoices.catalog.firstOrNull { it.id == id }?.lang ?: "en") }.take(600), 0, ReadAloud.savedSpeed(app))
+                val audio = engine.generate(text.trim().ifBlank { sample(PiperVoices.catalog.firstOrNull { it.id == id }?.lang ?: "en") }.take(600), PiperVoices.sidOf(id), ReadAloud.savedSpeed(app))
                 if (my != gen) return@launch
                 val f = File(app.cacheDir, "voice-preview.wav")
                 writeWav(f, audio.samples, audio.sampleRate)
@@ -195,7 +196,7 @@ object VoicePreview {
         require(PiperVoices.installed(app, id)) { "Download the voice first." }
         val engine = PiperVoices.newEngine(app, id)
         try {
-            val audio = engine.generate(text.trim().ifBlank { sample(PiperVoices.catalog.first { it.id == id }.lang) }.take(600), 0, ReadAloud.savedSpeed(app))
+            val audio = engine.generate(text.trim().ifBlank { sample(PiperVoices.catalog.first { it.id == id }.lang) }.take(600), PiperVoices.sidOf(id), ReadAloud.savedSpeed(app))
             return File(app.cacheDir, "voice-preview-web.wav").also { writeWav(it, audio.samples, audio.sampleRate) }
         } finally { runCatching { engine.release() } }
     }

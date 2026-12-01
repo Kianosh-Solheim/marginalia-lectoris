@@ -18,9 +18,19 @@ import java.io.RandomAccessFile
 import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 
-/** The Piper voices (neural, offline) the app can download and read with. */
+/**
+ * The voices (neural, offline) the app can download and read with: Piper voices, one package each, and
+ * Kokoro voices, which are speakers in one shared Kokoro package ([pkg]) chosen by number ([sid]).
+ */
 object PiperVoices {
-    data class Voice(val id: String, val label: String, val lang: String, val sizeMb: Int)
+    data class Voice(val id: String, val label: String, val lang: String, val sizeMb: Int, val pkg: String = id, val sid: Int = 0) {
+        val kokoro get() = pkg == KOKORO
+        /** Kokoro: British voices (bf_, bm_) read with the British lexicon and accent, the others American. */
+        val british get() = id.substringAfter(':').startsWith("b")
+    }
+    /** Kokoro-82M v1.0 (int8), as packaged by sherpa-onnx: English with a British and an American lexicon. */
+    const val KOKORO = "kokoro-int8-multi-lang-v1_0"
+    private fun kokoro(name: String, sid: Int, label: String) = Voice("kokoro:$name", label, "en", 132, KOKORO, sid)
     val catalog = listOf(
         Voice("en_GB-alan-medium", "Alan — British English, male", "en", 67),
         Voice("en_GB-northern_english_male-medium", "Northern English, male", "en", 67),
@@ -29,25 +39,43 @@ object PiperVoices {
         Voice("en_GB-alba-medium", "Alba — Scottish English, female", "en", 67),
         Voice("en_US-lessac-medium", "Lessac — American English, female", "en", 67),
         Voice("en_US-ryan-high", "Ryan — American English, male (finer, slower)", "en", 112),
+        kokoro("bm_george", 26, "Kokoro: George — British English, male (most natural, slower)"),
+        kokoro("bm_lewis", 27, "Kokoro: Lewis — British English, male"),
+        kokoro("bm_daniel", 24, "Kokoro: Daniel — British English, male"),
+        kokoro("bm_fable", 25, "Kokoro: Fable — British English, male"),
+        kokoro("bf_emma", 21, "Kokoro: Emma — British English, female"),
+        kokoro("bf_isabella", 22, "Kokoro: Isabella — British English, female"),
+        kokoro("bf_alice", 20, "Kokoro: Alice — British English, female"),
+        kokoro("af_heart", 3, "Kokoro: Heart — American English, female"),
+        kokoro("af_bella", 2, "Kokoro: Bella — American English, female"),
+        kokoro("am_michael", 16, "Kokoro: Michael — American English, male"),
+        kokoro("am_adam", 11, "Kokoro: Adam — American English, male"),
         Voice("no_NO-talesyntese-medium", "Talesyntese — Norwegian (Bokmål), male", "no", 67),
     )
-    /** id → share downloaded (0–1) while a voice is being fetched. */
+    fun voice(id: String) = catalog.firstOrNull { it.id == id }
+    /** The package a voice lives in (a Piper voice is its own package). */
+    fun pkgOf(id: String) = voice(id)?.pkg ?: id
+    fun sidOf(id: String) = voice(id)?.sid ?: 0
+    /** package → share downloaded (0–1) while a voice package is being fetched. */
     val downloading = MutableStateFlow<Map<String, Float>>(emptyMap())
     /** Bumped when a voice is added or removed. */
     val changes = MutableStateFlow(0)
 
-    fun dir(ctx: Context, id: String) = File(ctx.applicationContext.filesDir, "voices/$id")
+    fun dir(ctx: Context, id: String) = File(ctx.applicationContext.filesDir, "voices/${pkgOf(id)}")
     fun model(ctx: Context, id: String): File? = dir(ctx, id).listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
     fun installed(ctx: Context, id: String) = model(ctx, id) != null && File(dir(ctx, id), "tokens.txt").isFile && File(dir(ctx, id), "espeak-ng-data").isDirectory
 
     private val http by lazy { OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
 
-    /** Downloads and unpacks a voice (only when you ask for it). */
+    /** Downloads and unpacks a voice's package (only when you ask for it). */
     fun install(ctx: Context, id: String) {
         val v = catalog.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Unknown voice")
-        val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-${v.id}.tar.bz2"
-        val target = dir(ctx, id); val tmp = File(target.parentFile, ".$id.part").apply { deleteRecursively(); mkdirs() }
-        downloading.value = downloading.value + (id to 0f)
+        val pkg = v.pkg
+        if (installed(ctx, id)) { changes.value++; return }
+        synchronized(this) { require(pkg !in downloading.value) { "This voice is already being downloaded." }; downloading.value = downloading.value + (pkg to 0f) }
+        val url = if (v.kokoro) "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$pkg.tar.bz2"
+            else "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-${v.id}.tar.bz2"
+        val target = dir(ctx, id); val tmp = File(target.parentFile, ".$pkg.part").apply { deleteRecursively(); mkdirs() }
         try {
             http.newCall(Request.Builder().url(url).build()).execute().use { r ->
                 require(r.isSuccessful) { "The voice could not be downloaded (HTTP ${r.code})." }
@@ -57,7 +85,7 @@ object PiperVoices {
                 val counting = object : java.io.FilterInputStream(body.byteStream()) {
                     override fun read(b: ByteArray, off: Int, len: Int): Int {
                         val n = super.read(b, off, len)
-                        if (n > 0) { got += n; if (got - lastShown > 500_000) { lastShown = got; downloading.value = downloading.value + (id to (got.toFloat() / total).coerceAtMost(0.99f)) } }
+                        if (n > 0) { got += n; if (got - lastShown > 500_000) { lastShown = got; downloading.value = downloading.value + (pkg to (got.toFloat() / total).coerceAtMost(0.99f)) } }
                         return n
                     }
                 }
@@ -79,18 +107,36 @@ object PiperVoices {
             changes.value++
         } finally {
             tmp.deleteRecursively()
-            downloading.value = downloading.value - id
+            downloading.value = downloading.value - pkg
         }
     }
 
-    fun remove(ctx: Context, id: String) { ReadAloud.dropVoice(id); VoicePreview.stop(); dir(ctx, id).deleteRecursively(); changes.value++ }
+    /** Removes the voice's package; for a Kokoro voice that removes every Kokoro voice. */
+    fun remove(ctx: Context, id: String) { ReadAloud.dropPackage(pkgOf(id)); VoicePreview.stop(); dir(ctx, id).deleteRecursively(); changes.value++ }
 
     /** Space the voice takes on the tablet, in bytes (0 when it is not there). */
     fun bytesOnDevice(ctx: Context, id: String): Long = dir(ctx, id).walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    /** Space all voices take, counting a shared package once. */
+    fun totalBytes(ctx: Context): Long = catalog.distinctBy { it.pkg }.sumOf { bytesOnDevice(ctx, it.id) }
 
     /** A fresh engine for a downloaded voice (the caller releases it). */
     fun newEngine(ctx: Context, id: String): com.k2fsa.sherpa.onnx.OfflineTts {
         val d = dir(ctx, id)
+        val v = voice(id)
+        if (v != null && v.kokoro) {
+            // The lexicon for the voice's accent; words not in it (names, numbers, Norwegian words) go through
+            // eSpeak in the same accent ("en" is British in eSpeak), so nothing is left out.
+            val lexicon = File(d, if (v.british) "lexicon-gb-en.txt" else "lexicon-us-en.txt")
+            val cfg = com.k2fsa.sherpa.onnx.OfflineTtsConfig(
+                model = com.k2fsa.sherpa.onnx.OfflineTtsModelConfig(
+                    kokoro = com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig(
+                        model = model(ctx, id)!!.absolutePath, voices = File(d, "voices.bin").absolutePath, tokens = File(d, "tokens.txt").absolutePath,
+                        dataDir = File(d, "espeak-ng-data").absolutePath, lexicon = if (lexicon.isFile) lexicon.absolutePath else "",
+                        lang = if (v.british) "en" else "en-us"),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4), debug = false, provider = "cpu"),
+            )
+            return com.k2fsa.sherpa.onnx.OfflineTts(null, cfg)
+        }
         val cfg = com.k2fsa.sherpa.onnx.OfflineTtsConfig(
             model = com.k2fsa.sherpa.onnx.OfflineTtsModelConfig(
                 vits = com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig(model = model(ctx, id)!!.absolutePath, tokens = File(d, "tokens.txt").absolutePath, dataDir = File(d, "espeak-ng-data").absolutePath),
@@ -241,6 +287,8 @@ object ReadAloud {
     private var tts: com.k2fsa.sherpa.onnx.OfflineTts? = null
     private var ttsVoice = ""
     fun dropVoice(id: String) { if (ttsVoice == id) synchronized(this) { runCatching { tts?.release() }; tts = null; ttsVoice = "" } }
+    /** Lets go of the engine when its package is removed. */
+    fun dropPackage(pkg: String) { if (ttsVoice.isNotBlank() && PiperVoices.pkgOf(ttsVoice) == pkg) dropVoice(ttsVoice) }
     private fun engine(ctx: Context, id: String): com.k2fsa.sherpa.onnx.OfflineTts = synchronized(this) {
         if (ttsVoice == id) tts?.let { return it }
         runCatching { tts?.release() }; tts = null
@@ -303,20 +351,23 @@ object ReadAloud {
             cacheDir(ctx).listFiles()?.forEach { it.delete() }
             var queue = ArrayDeque(first.drop(startAt)); var nextUnit = unit + 1
             var pieceNo = 0
+            val sid = PiperVoices.sidOf(voice)
             while (gen == myGen) {
                 // Stay three pieces ahead of what is playing.
                 val playingPiece = currentPieceIndex()
                 if (pieces.size - playingPiece > 3) { Thread.sleep(250); continue }
                 while (queue.size < 12 && nextUnit < src.unitCount && gen == myGen) { queue.addAll(src.sentences(nextUnit)); nextUnit++ }
                 if (queue.isEmpty()) { post(myGen) { state.value = state.value.copy(preparing = "") }; break }
-                // A piece: sentences up to about 25 seconds of speech (≈ 400 characters).
+                // A piece: sentences up to about 25 seconds of speech (≈ 400 characters). The first piece is short,
+                // so reading starts soon even with a slower voice (Kokoro), and the next ones are made while it plays.
+                val limit = if (pieceNo == 0) 160 else 400
                 val batch = ArrayList<RaSentence>(); var chars = 0
-                while (queue.isNotEmpty() && (batch.isEmpty() || chars + queue.first().speak.length < 400)) { val s = queue.removeFirst(); batch += s; chars += s.speak.length }
+                while (queue.isNotEmpty() && (batch.isEmpty() || chars + queue.first().speak.length < limit)) { val s = queue.removeFirst(); batch += s; chars += s.speak.length }
                 val pcm = java.io.ByteArrayOutputStream(); val offsets = LongArray(batch.size); var rate = 22050
                 batch.forEachIndexed { k, s ->
                     if (gen != myGen) return
                     offsets[k] = pcm.size() / 2L * 1000 / rate
-                    val audio = tts.generate(s.speak, 0, 1.0f)
+                    val audio = tts.generate(s.speak, sid, 1.0f)
                     rate = audio.sampleRate
                     for (v in audio.samples) { val x = (v.coerceIn(-1f, 1f) * 32767).toInt(); pcm.write(x and 0xff); pcm.write((x shr 8) and 0xff) }
                     repeat(rate * 28 / 100) { pcm.write(0); pcm.write(0) }   // a short breath between sentences
