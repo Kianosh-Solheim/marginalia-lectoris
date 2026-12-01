@@ -23,6 +23,8 @@ const PE_TCAPTION = /^(table|tabell|tab\.)\s*[0-9IVXivx]/i;
 const PE_OCR_MARK = /^([0-9¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3}|\[[^\]\s]{1,2}\]|[’'`‘"“”*°])\s?(?=\p{Lu})/u;
 // …and stuck to the end of the word before it in the text: "mauris.1", "mauris[T]"
 const PE_OCR_REF = /^(.*[\p{L}.,;:!?)])([0-9¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3}|\[[^\]\s]{1,2}\])$/u;
+// …or, after the word's last stop or comma, read as symbols: "volitions.®", "possibilities.>", "it.?°"
+const PE_OCR_REF_SYM = /^(.*\p{L}[.,;:!?)])([>®©°*†‡§¶^•™?]{1,3})$/u;
 const peSupDigits = s => s.replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]/g, c => '1234567890'['¹²³⁴⁵⁶⁷⁸⁹⁰'.indexOf(c)]);
 const PE_CHAPTER_LABEL = /^(chapter|kapittel|kapitel|part|del|book|bok)\s+([0-9]+|[ivxlcdm]+|[a-z]+)\.?$/i;
 
@@ -126,14 +128,15 @@ function peLines(items, figs, W, H) {
     its.sort((a, b) => (a.y - b.y) || (a.x - b.x));
     const lines = [];
     for (const it of its) {
-      const ln = lines.slice(-3).find(l => Math.abs(l.y - it.y) < 0.55 * Math.max(l.size, it.size));
+      // (a scanned page's words stay in the lines text recognition found)
+      const ln = lines.slice(-3).find(l => it.tl != null && l.tl != null ? l.tl === it.tl : Math.abs(l.y - it.y) < 0.55 * Math.max(l.size, it.size));
       if (ln) { ln.items.push(it); ln.x0 = Math.min(ln.x0, it.x); ln.x1 = Math.max(ln.x1, it.x + it.w); ln.size = Math.max(ln.size, it.size); }
-      else lines.push({ y: it.y, size: it.size, x0: it.x, x1: it.x + it.w, items: [it], col });
+      else lines.push({ y: it.y, size: it.size, x0: it.x, x1: it.x + it.w, items: [it], col, tl: it.tl });
     }
     // a drop cap (a big first letter over two or three lines) goes in front of the first line beside it
     for (const ln of lines.slice()) {
-      const big = ln.items.find(it => it.s.trim().length <= 2 && /\p{L}/u.test(it.s) && ln.items.length && it.size >= 1.8 * Math.min(...ln.items.map(x => x.size)));
-      const alone = ln.items.length === 1 && ln.items[0].s.trim().length <= 2 && /\p{L}/u.test(ln.items[0].s) ? ln.items[0] : null;
+      const big = ln.items.find(it => it.bigInitial || (it.s.trim().length <= 2 && /\p{L}/u.test(it.s) && ln.items.length && it.size >= 1.8 * Math.min(...ln.items.map(x => x.size))));
+      const alone = ln.items.length === 1 && (ln.items[0].bigInitial || (ln.items[0].s.trim().length <= 2 && /\p{L}/u.test(ln.items[0].s))) ? ln.items[0] : null;
       const cap = alone || (big && ln.items.length > 1 ? big : null);
       if (!cap) continue;
       const beside = lines.filter(l => l !== ln && l.y < cap.y + 2 && l.y > cap.y - cap.size * 1.1 && l.x0 > cap.x + cap.w - 2 && l.x0 - (cap.x + cap.w) < cap.size).sort((a, b) => a.y - b.y)[0];
@@ -252,10 +255,26 @@ async function peOcrItems(page, langs) {
   const { data } = await w.recognize(cv, {}, { blocks: true, text: false });
   cv.width = cv.height = 0;
   const items = [];
+  let lineNo = 0;
   for (const b of data.blocks || []) for (const par of b.paragraphs || []) for (const ln of par.lines || []) {
+    lineNo++;
     const t = (ln.text || '').replace(/\s+/g, ' ').trim();
     if (!t || (ln.confidence != null && ln.confidence < 30 && t.length < 4)) continue;   // specks read as letters
-    const words = (ln.words || []).filter(x => x.text && x.text.trim());
+    if (ln.confidence != null && ln.confidence < 45) continue;   // rules, ornaments and stains read as letters
+    const words0 = (ln.words || []).filter(x => x.text && x.text.trim());
+    if (!words0.length) continue;
+    // a drop cap (a big first letter, often read in pieces: "W" as "\ A /"): its pieces make one item of its own,
+    // measured by itself, so that it neither stretches the line nor joins two lines into one
+    const h0 = peMedian(words0.map(x => x.bbox.y1 - x.bbox.y0));
+    const tallW = x => x.bbox.y1 - x.bbox.y0 > h0 * 2.2 && x.text.trim().length <= 3;
+    const tall = words0.filter(tallW), words = words0.filter(x => !tallW(x));
+    if (tall.length && words.length) {
+      const x0 = Math.min(...tall.map(x => x.bbox.x0)), x1 = Math.max(...tall.map(x => x.bbox.x1)), y0 = Math.min(...tall.map(x => x.bbox.y0)), y1 = Math.max(...tall.map(x => x.bbox.y1));
+      let text = tall.map(x => x.text.trim()).join('');
+      if (/^[\\/|]*[AÅÄVv]{1,2}[\\/|]*$/.test(text) && text.length > 1) text = 'W';   // the usual misreadings of a big W: "\A/", "\Å/", "VV"
+      items.push({ s: peLig(text), x: x0 / scale, y: y1 / scale, w: (x1 - x0) / scale, size: (y1 - y0) * 0.8 / scale, i: false, b: false, sc: false, mono: false, gl: false,
+        oy0: y0 / scale, oy1: y1 / scale, wt: y0 / scale, wb: y1 / scale, conf: Math.min(...tall.map(x => x.confidence)), bigInitial: true });
+    }
     if (!words.length) continue;
     // the baseline, which slopes when the page was scanned a little askew; without one from the reading,
     // a level line where most words stand (letters with descenders go below it)
@@ -274,16 +293,26 @@ async function peOcrItems(page, langs) {
     const isRaised = (x, k) => (k === 0 && (PE_OCR_MARK.test(x.text) || /^[0-9¹²³⁴⁵⁶⁷⁸⁹⁰’'`‘"“”*°[\]]{1,3}$/.test(x.text.trim()))) || PE_OCR_REF.test(x.text.trim()) || /[¹²³⁴⁵⁶⁷⁸⁹⁰]/.test(x.text);
     const plain = words.filter((x, k) => !isRaised(x, k));
     const raised = plain.length < words.length;
-    const rh = ra.row_height || (asc + desc) * 0.9;
+    const rowH = ra.rowHeight || ra.row_height;
+    const rh = (!tall.length && rowH) || (asc + desc) * 0.9;   // (a drop cap stretched the row: then its letters)
     let size;
     if (raised && plain.length) {
       const a2 = Math.max(...plain.map(x => baseAt(mid(x)) - x.bbox.y0)), d2 = Math.max(0, ...plain.map(x => x.bbox.y1 - baseAt(mid(x))));
       size = Math.min(rh, (a2 + d2) * 0.95, peMedian(plain.map(x => x.bbox.y1 - x.bbox.y0)) * 1.05);   // (its baseline may be thrown off too)
     } else size = words.length >= 4 ? Math.min(rh, (asc + desc) * 0.9) : rh;
+    // best of all, the x-height Tesseract measured (row height less ascenders and descenders): the same on every line
+    // set in one size, whatever its letters; type's x-height is about 0.45 of its size
+    const xh = rowH && ra.ascenders != null && ra.descenders != null ? rowH - Math.abs(ra.ascenders) - Math.abs(ra.descenders) : 0;
+    if (xh > 2 && !tall.length) size = xh / 0.45;
     size /= scale;
+    const near = x => Math.abs(x.bbox.y1 - baseAt(mid(x))) < wordH * 0.45;
+    const mixed = words.filter(near).length < words.length * 0.6;   // the reading put two lines into one (beside a drop cap, say)
     for (const x of words) {
-      const b = baseAt(mid(x));
-      items.push({ s: peLig(x.text.trim()), x: x.bbox.x0 / scale, y: b / scale, w: (x.bbox.x1 - x.bbox.x0) / scale, size, i: false, b: false, sc: false, mono: false, gl: false, oy0: (b - asc) / scale, oy1: (b + desc) / scale, conf: x.confidence });
+      const own = mixed && !near(x);
+      const b = own ? x.bbox.y1 : baseAt(mid(x));
+      const top = own ? x.bbox.y0 : b - asc, bottom = own ? x.bbox.y1 + (desc > 0 ? desc * 0.2 : 0) : b + desc;
+      items.push({ s: peLig(x.text.trim()), x: x.bbox.x0 / scale, y: b / scale, w: (x.bbox.x1 - x.bbox.x0) / scale, size: own ? (x.bbox.y1 - x.bbox.y0) / scale : size, i: false, b: false, sc: false, mono: false, gl: false,
+        oy0: top / scale, oy1: bottom / scale, wt: x.bbox.y0 / scale, wb: x.bbox.y1 / scale, conf: x.confidence, tl: own ? null : lineNo });
     }
   }
   // words are items of their own: a space between each, as the gaps say
@@ -375,22 +404,37 @@ async function peReadPdf(data, opts, progress) {
   let B = peMode(all.map(l => [l.size, l.text.length]), 0.25) || 10;
   // on scanned pages each line's size is an estimate: lines near the scans' body size are given that size, so
   // that all the body text's words are shown at one scale (and its paragraphs hold together)
-  const scanLines = pages.filter(p => p.ocr).flatMap(p => p.lines);
-  if (scanLines.length) {
-    const sizes = scanLines.flatMap(l => Array(Math.max(1, Math.round(l.text.length / 10))).fill(l.size)).sort((a, b) => a - b);
-    const Bs = sizes[sizes.length >> 1];
-    // (a short line's size is a poorer guess; a note's smaller lines stay apart)
-    for (const ln of scanLines) if (Math.abs(ln.size - Bs) < Bs * (ln.items.length <= 3 ? 0.45 : 0.12)) { ln.size = Bs; ln.items.forEach(it => { if (!it.dropcap) it.size = Bs; }); }
-    // a short line right under body text, at the usual spacing (a paragraph's last word or two), is body text too
-    for (const p of pages) if (p.ocr) {
+  // On scanned pages each line's size is an estimate, and the pages may have been scanned at different scales (the
+  // left and the right pages, say). Each page's body size is found from its longer lines; lines near it get it (a
+  // note's smaller lines, a heading's bigger ones stay apart). The word pictures keep the page's own scale (osize);
+  // for finding paragraphs, headings and notes all pages are brought to one size.
+  const scanPages = pages.filter(p => p.ocr);
+  if (scanPages.length) {
+    const wmed = ls => { const v = ls.flatMap(l => Array(Math.max(1, Math.round(l.text.length / 10))).fill(l.size)).sort((a, b) => a - b); return v.length ? v[v.length >> 1] : 0; };
+    const all0 = wmed(scanPages.flatMap(p => p.lines.filter(l => l.items.length >= 4)));
+    for (const p of scanPages) {
+      const longs = p.lines.filter(l => l.items.length >= 4);
+      const Bp = longs.length >= 5 ? wmed(longs) : all0;
+      p.bodySize = Bp;
+      for (const ln of p.lines) {
+        const r = ln.size / Bp, short = ln.items.length <= 3;
+        // (a long line is not a heading; beside a drop cap its size is a poor guess)
+        if (short ? (r > 0.92 && r < 1.45) : (r > 0.92 && r < 1.5)) { ln.size = Bp; ln.items.forEach(it => { if (!it.dropcap) it.size = Bp; }); }
+      }
+      // a short line right under body text, at the usual spacing (a paragraph's last word or two), is body text too
       const ls = p.lines.slice().sort((a, b) => a.y - b.y);
       ls.forEach((ln, k) => {
-        if (ln.size === Bs || ln.items.length > 3) return;
+        if (ln.size === Bp || ln.items.length > 3) return;
         const up = ls.slice(0, k).reverse().find(u => u.col === ln.col);
-        if (up && up.size === Bs && ln.y - up.y > Bs * 0.8 && ln.y - up.y < Bs * 1.7 && Math.abs(ln.x0 - up.x0) < Bs * 3) { ln.size = Bs; ln.items.forEach(it => { if (!it.dropcap) it.size = Bs; }); }
+        if (up && up.size === Bp && ln.y - up.y > Bp * 0.8 && ln.y - up.y < Bp * 1.7 && Math.abs(ln.x0 - up.x0) < Bp * 3) { ln.size = Bp; ln.items.forEach(it => { if (!it.dropcap) it.size = Bp; }); }
       });
     }
-    if (scanLines.length > all.length / 2) B = Bs;
+    const Bs = [...scanPages.map(p => p.bodySize)].sort((a, b) => a - b)[scanPages.length >> 1];
+    for (const p of scanPages) {
+      const f = Bs / p.bodySize;
+      for (const ln of p.lines) { ln.size *= f; ln.items.forEach(it => { it.osize = it.osize || it.size; it.size *= f; }); }
+    }
+    if (scanPages.length > pages.length / 2) B = Bs;
   }
   const doc = { pdf, pages, B, outline, meta, labels, stop: opts.stop };
   peAnalyse(doc, opts, []);
@@ -413,7 +457,13 @@ function peAnalyse(doc, opts, rules) {
   rules.filter(r => r.kind === 'pagemode').forEach(r => { if (r.mode !== 'words' || pages[r.page - 1].ocr) doc.pageMode.set(r.page, r.mode); });
   pages.forEach(p => {
     const edge = Math.max(p.H * 0.08, 40);
-    p.lines.forEach(ln => { ln.running = false; ln.taught = false; ln.zone = ln.size <= B * 1.12 ? (ln.y < edge ? 'head' : ln.y > p.H - edge ? 'foot' : '') : ''; });
+    // the top and the foot of the printed area too (a scan can sit well inside its page)
+    const byY0 = p.lines.slice().sort((a, b) => a.y - b.y), first = byY0[0], last = byY0[byY0.length - 1];
+    p.lines.forEach(ln => {
+      ln.running = false; ln.taught = false;
+      const small = ln.size <= B * 1.12;
+      ln.zone = small && (ln.y < edge || ln === first) ? 'head' : small && (ln.y > p.H - edge || ln === last) ? 'foot' : '';
+    });
     // the top line, with the page number at one end and a gap below it, is a running head even when it is found only once
     const byY = p.lines.slice().sort((a, b) => a.y - b.y), t = byY[0], u = byY[1];
     if (t && t.zone === 'head' && t.text.length < 90 && /^\s*(\d{1,4}|[ivxlcdm]{1,7})\s+\S|\S\s+(\d{1,4}|[ivxlcdm]{1,7})\s*$/i.test(t.text) && (!u || u.y - t.y > t.size * 1.6)) t.running = true;
@@ -499,7 +549,7 @@ function peBlocks(doc) {
       const s = it.s;
       const mark = it.sup && PE_MARK.test(s.trim());
       if (mark && out.kind !== 'fn') { out.runs.push({ ref: s.trim(), refPage: ln.page, x: it.x, w: it.w, size: it.size }); continue; }
-      out.runs.push({ s, i: it.i, b: it.b, sc: it.sc, mono: it.mono, sup: it.sup && !mark, sub: it.sub, x: it.x, w: it.w, size: it.size, y: it.y, ocr: it.ocr, ox: it.ox, ow: it.ow, oy: it.oy, conf: it.conf });
+      out.runs.push({ s, i: it.i, b: it.b, sc: it.sc, mono: it.mono, sup: it.sup && !mark, sub: it.sub, x: it.x, w: it.w, size: it.size, y: it.y, ocr: it.ocr, ox: it.ox, ow: it.ow, oy: it.oy, conf: it.conf, osize: it.osize, wb: it.wb, wt: it.wt });
     }
   };
   // joins a line onto a block: a space between, or a word broken over the lines put back together
@@ -569,7 +619,13 @@ function peBlocks(doc) {
     for (const col of [...new Set(body.map(l => l.col))]) {
       const cl = body.filter(l => l.col === col);
       const foot = [];
-      for (let k = cl.length - 1; k >= 0; k--) { const l = cl[k]; if (l.size < B * 0.93 && l.y > p.H * 0.5) foot.unshift(l); else break; }
+      for (let k = cl.length - 1; k >= 0; k--) {
+        const l = cl[k], up = cl[k - 1], below = foot[0];
+        const small = x => x && x.size < B * 0.93;
+        // (one line that measured a little big, between note lines and as close as they are, is a note line too)
+        const between = !small(l) && small(up) && below && below.y - l.y < G * 0.95;
+        if ((small(l) || between) && l.y > p.H * 0.5) foot.unshift(l); else break;
+      }
       if (!foot.length) continue;
       const above = cl[cl.length - foot.length - 1];
       // a note from the page before that had not ended goes on here, at the top of the foot, without a mark of its own
@@ -762,21 +818,34 @@ function peBlocks(doc) {
         for (const b of blocks.slice(-40)) for (let k = 0; k < b.runs.length; k++) {
           const r = b.runs[k];
           if (!r.ocr || r.ocr.n !== p.n || r.s == null || b.kind === 'h' || b.kind === 'label') continue;
-          const m = PE_OCR_REF.exec(r.s);
+          const m = PE_OCR_REF.exec(r.s), ms = !m && PE_OCR_REF_SYM.exec(r.s);
           if (m && !/\d[.,]?$/.test(m[1])) cands.push({ b, r, m });   // not a number like 1.1 or 1990,
+          else if (ms && !/^[.,;:!?)]?\?$/.test(ms[2])) cands.push({ b, r, m: ms });   // (a plain "?" ends a question)
+          else if (/^[0-9¹²³⁴⁵⁶⁷⁸⁹⁰]{1,2}$/.test(r.s) && r.wb != null && r.wt != null && r.wb < r.y - (r.osize || r.size) * 0.08 && r.wb - r.wt < (r.osize || r.size) * 0.55)
+            cands.push({ b, r, m: [r.s, '', r.s], whole: true });   // a small raised number standing alone (not a figure of the text's own size)
         }
         const digits = c => /^\d+$/.test(peSupDigits(c.m[2]));
         const pairs = cands.length === pageNotes.length ? cands.map((c, i) => [c, pageNotes[i]])
-          : cands.filter(digits).map(c => [c, pageNotes.find(n => n.mark === peSupDigits(c.m[2]))]).filter(x => x[1]);
+          : cands.filter(digits).map(c => [c, pageNotes.find(n => n.mark === peSupDigits(c.m[2]))]).filter((x, i, all) => x[1] && all.findIndex(y => y[1] === x[1]) === i);
         pageNotes.forEach((n, i) => { n.mark = /^\d+$/.test(peSupDigits(n.mark)) ? peSupDigits(n.mark) : String(i + 1); });
         for (const [c, n] of pairs) {
           const { b, r, m } = c, L = r.s.length, kk = m[2].length, x = r.ox != null ? r.ox : r.x, w = r.ow != null ? r.ow : r.w;
-          const ref = { ref: n.mark, refPage: p.n, ocr: r.ocr, ox: x + w * (L - kk) / L, ow: w * kk / L, oy: r.oy != null ? r.oy : r.y, x: r.x, w: r.w, y: r.y, size: r.size };
+          if (c.whole) { delete r.s; Object.assign(r, { ref: n.mark, refPage: p.n }); continue; }   // the number read as a word of its own
+          const ref = { ref: n.mark, refPage: p.n, ocr: r.ocr, ox: x + w * (L - kk) / L, ow: w * kk / L, oy: r.oy != null ? r.oy : r.y, x: r.x, w: r.w, y: r.y, size: r.size, osize: r.osize };
           r.s = m[1]; r.trim = (r.trim || 0) + kk / L;
           b.runs.splice(b.runs.indexOf(r) + 1, 0, ref);
         }
       }
     }
+  }
+  // scanned notes are numbered in order: a number read with a letter stuck to it ("81 am" for "8 I am") is put right
+  for (let k = 1; k < notes.length - 1; k++) {
+    const n = notes[k], a = +notes[k - 1].mark, c = +notes[k + 1].mark, want = String(a + 1);
+    if (!n.lines.length || !pages[n.page - 1].ocr || !/^\d+$/.test(n.mark) || n.mark === want || c !== a + 2 || !n.mark.startsWith(want)) continue;
+    const rest = n.mark.slice(want.length).replace(/1/g, 'I').replace(/0/g, 'O');
+    n.mark = want;
+    const r = n.runs.find(x => x.s != null);
+    if (r) r.s = rest + r.s;
   }
   if (pendingPages.length && blocks.length) { const last = blocks[blocks.length - 1]; last.runs.push(...pendingPages.map(pg => ({ page: pg, after: true }))); pendingPages = []; }
 
@@ -1031,8 +1100,8 @@ function peChapters(doc, st, opts) {
    text size so that it grows with the reader's text; its recognised text is inside, invisible, for search,
    selection and notes. */
 function peWordSpan(r) {
-  const k = 1 / r.size, f = v => String(Math.round(v * k * 1000) / 1000).replace(/^-0$/, '0') + 'em';
-  const pad = r.size * 0.05;
+  const k = 1 / (r.osize || r.size), f = v => String(Math.round(v * k * 1000) / 1000).replace(/^-0$/, '0') + 'em';
+  const pad = (r.osize || r.size) * 0.05;
   const x = r.ox != null ? r.ox : r.x, w0 = r.ow != null ? r.ow : r.w, y = r.oy != null ? r.oy : r.y;
   const w = w0 * (1 - (r.trim || 0)) + 2 * pad, top = r.ocr.top - pad, hgt = r.ocr.bottom - r.ocr.top + 2 * pad;
   const below = r.ocr.bottom + pad - y;
