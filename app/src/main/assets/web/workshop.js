@@ -37,7 +37,7 @@ async function showWorkshop(params) {
   const opts = {
     showPages: localGet('ml.pg.show', '0') === '1', label: localGet('ml.wc.label', 'p. '),
     makeMain: false, download: localGet('ml.wc.dl', '0') === '1', toLibrary: true, pdfPage: '', printedPage: '',
-    ocr: true, ocrLangs: localGet('ml.ws.ocr', 'nor+eng').split('+'),
+    ocr: true, ocrLangs: localGet('ml.ws.ocr', 'nor+eng').split('+'), scanText: localGet('ml.ws.scantext', 'read'),
   };
   const S = wsState = { src: null, doc: null, st: null, chapters: null, images: null, rules: [], n: 1, mode: 'read', dirty: false, stop: { stop: false } };
   const main = h('main', { class: 'wspage' });
@@ -78,16 +78,40 @@ async function showWorkshop(params) {
     const pg = S.doc.pages[S.n - 1], now = S.doc.pageMode.get(S.n);
     const set = mode => {
       S.rules = S.rules.filter(r => !(r.kind === 'pagemode' && r.page === S.n));
-      const dflt = pg.ocr ? 'words' : pg.scan ? 'picture' : 'text';
+      const dflt = pg.ocr ? S.doc.scanAs : pg.scan ? 'picture' : 'text';
       if (mode !== dflt) S.rules.push({ kind: 'pagemode', page: S.n, mode });
       convert();
     };
     const chip = (mode, label, tip) => h('button', { class: 'chip' + (now === mode ? ' on' : ''), title: tip, onclick: () => { if (now !== mode) set(mode); } }, label);
-    pageModeBox.append(h('span', { class: 'muted' }, 'This page as'),
+    pageModeBox.append(...[h('span', { class: 'muted' }, 'This page as'),
       chip('text', 'Text', pg.ocr ? 'The recognised text, as ordinary text (it may have reading mistakes)' : 'The page\'s text, reflowed'),
       pg.ocr ? chip('words', 'Word images', 'Each word cut out of the scan and reflowed: the print as it is, with the recognised text hidden underneath for search and notes') : null,
       chip('picture', 'Picture', 'The whole page as one picture (for a map, a table or a page that does not reflow well)'),
-      pg.ocr ? h('span', { class: 'muted ws-scanned' }, '· scanned page') : null);
+      pg.ocr ? h('span', { class: 'muted ws-scanned' }, '· scanned page') : null].filter(Boolean));   // (append() would write "null")
+    // every scanned page at once: as text, or as word images
+    if (S.doc.pages.some(p => p.ocr)) {
+      const asText = S.doc.scanAs === 'text';
+      const setAll = mode => {
+        S.rules = S.rules.filter(r => r.kind !== 'scanmode' && !(r.kind === 'pagemode' && S.doc.pages[r.page - 1] && S.doc.pages[r.page - 1].ocr && r.mode !== 'picture'));
+        if (mode === 'text') S.rules.push({ kind: 'scanmode', mode: 'text' });
+        convert();
+      };
+      pageModeBox.append(h('span', { class: 'spacer' }), h('span', { class: 'muted' }, 'All scanned pages'),
+        h('button', { class: 'chip' + (asText ? ' on' : ''), title: 'The recognised text as ordinary text: small, sharp at any size, takes the reader\'s font; check it for reading mistakes', onclick: () => { if (!asText) setAll('text'); } }, 'Text'),
+        h('button', { class: 'chip' + (!asText ? ' on' : ''), title: 'The words cut out of the scan: the print exactly as it is, with the recognised text hidden underneath', onclick: () => { if (asText) setAll('words'); } }, 'Word images'));
+    }
+    // a scan with its own text layer: read again (better), or that layer (faster)
+    if (S.doc.layerPages) {
+      const read = opts.scanText !== 'layer';
+      pageModeBox.append(h('span', { class: 'spacer' }), h('span', { class: 'muted' }, 'Scanned text'),
+        h('button', { class: 'chip' + (read ? ' on' : ''), title: 'Read the scanned pages again with text recognition: better than most text layers in scanned PDFs, but slower (a few seconds a page)', onclick: () => { if (!read) setScanText('read'); } }, 'Read again'),
+        h('button', { class: 'chip' + (!read ? ' on' : ''), title: 'Use the text layer the PDF came with (JSTOR, the Internet Archive…): quick, but often with letters spread out and words split', onclick: () => { if (read) setScanText('layer'); } }, 'The PDF’s own'));
+    }
+  }
+  function setScanText(v) {
+    opts.scanText = v; localSet('ml.ws.scantext', v);
+    S.doc = null;   // read the PDF again
+    convert();
   }
   const left = h('div', { class: 'ws-left' },
     h('div', { class: 'ws-bar' },
@@ -366,6 +390,7 @@ async function showWorkshop(params) {
     clear(rulesBar);
     S.rules.forEach((r, i) => rulesBar.append(h('span', { class: 'chip on ws-rule' },
       r.kind === 'folio' ? `Page number on ${r.parity ? 'odd' : 'even'} PDF pages (shown on p. ${r.num})`
+        : r.kind === 'scanmode' ? `Scanned pages as ${r.mode === 'text' ? 'text' : 'word images'}`
         : r.kind === 'pagemode' ? `PDF page ${r.page} as ${{ text: 'text', words: 'word images', picture: 'a picture' }[r.mode]}`
         : `Left out: “${r.text.slice(0, 40)}${r.text.length > 40 ? '…' : ''}”${r.scope === 'page' ? ` on PDF page ${r.page}` : ''}`,
       h('button', { title: 'Take this back', onclick: () => { S.rules.splice(i, 1); convert(); } }, '×'))));

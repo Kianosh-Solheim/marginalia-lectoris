@@ -144,6 +144,23 @@ function peLines(items, figs, W, H) {
       const small = Math.min(...beside.items.map(x => x.size));
       if (cap.size < small * 1.8) continue;
       ln.items.splice(ln.items.indexOf(cap), 1);
+      if (ln.items.length) { ln.x0 = Math.min(...ln.items.map(it => it.x)); ln.x1 = Math.max(...ln.items.map(it => it.x + it.w)); }   // (its edge without the letter)
+      // the rest of a big letter read in pieces on the lines below ("\", "A", "/"): part of it, not of those lines
+      const capTop = cap.oy0 != null ? cap.oy0 : cap.y - cap.size;
+      let capBottom = cap.oy1 != null ? cap.oy1 : cap.y;
+      const capL = cap.x - 2, capR = cap.x + cap.w + 3;
+      for (const l of lines) {
+        if (l === ln || l.y < capTop || l.y > capBottom + l.size * 3.2) continue;
+        const pieces = l.items.filter(it => it !== cap && it.x >= capL && it.x + it.w <= capR && it.s.trim().length <= 3 && !/\p{L}{3}/u.test(it.s));
+        if (!pieces.length || pieces.length === l.items.length) continue;
+        if (l.items.some(it => !pieces.includes(it) && it.x < capR - 5)) continue;   // a line that runs under the letter: its short words are words
+        pieces.forEach(it => { l.items.splice(l.items.indexOf(it), 1); capBottom = Math.max(capBottom, it.oy1 != null ? it.oy1 : it.y); });
+        l.x0 = Math.min(...l.items.map(it => it.x));
+      }
+      if (cap.oy1 != null) cap.oy1 = capBottom;
+      if (cap.ocr) cap.ocr = Object.assign({}, cap.ocr, { bottom: Math.max(cap.ocr.bottom, capBottom) });
+      // the lines set in beside it (two or three): body text, one paragraph with the lines after them
+      lines.forEach(l => { if (l.items.length && l.y > capTop && l.y <= capBottom + l.size * 0.5 && l.x0 > capR - 5) l.besideCap = true; });   // (the line the letter was read in, too)
       beside.items.unshift(Object.assign({}, cap, { x: beside.x0 - 0.01, w: 0, y: beside.y, size: beside.size, dropcap: true, ox: cap.x, ow: cap.w, oy: cap.y }));
       if (!ln.items.length) lines.splice(lines.indexOf(ln), 1);
     }
@@ -196,6 +213,22 @@ function peText(items) {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+/** How much of a page's text is drawn so that it is not seen (render mode 3, or 7 with nothing to clip). */
+function peInvisibleShare(ops) {
+  const O = pdfjsLib.OPS;
+  const shows = new Set([O.showText, O.showSpacedText, O.nextLineShowText, O.nextLineSetSpacingShowText].filter(x => x != null));
+  let mode = 0, hidden = 0, all = 0; const stack = [];
+  for (let k = 0; k < ops.fnArray.length; k++) {
+    const fn = ops.fnArray[k];
+    if (fn === O.save) stack.push(mode);
+    else if (fn === O.restore) { if (stack.length) mode = stack.pop(); }
+    else if (fn === O.beginText) {}
+    else if (fn === O.setTextRenderingMode) mode = ops.argsArray[k][0];
+    else if (shows.has(fn)) { all++; if (mode === 3 || mode === 7) hidden++; }
+  }
+  return all ? hidden / all : 0;
+}
+
 /** The pictures on a scanned page: ink, in a block of some size, that no recognised word covers. → boxes in PDF units */
 async function peScanFigures(page, W, H, items) {
   const s = 50 / 72, vp = page.getViewport({ scale: s });
@@ -224,23 +257,119 @@ async function peScanFigures(page, W, H, items) {
     if (ink > all * 0.12) busy[gy * gw + gx] = 1;
   }
   // blocks of busy cells (neighbours joined, a cell's gap bridged)
-  const seen = new Uint8Array(gw * gh), out = [];
+  const comp = new Int32Array(gw * gh), out = [];
+  let id = 0;
   for (let k = 0; k < busy.length; k++) {
-    if (!busy[k] || seen[k]) continue;
-    const st = [k]; seen[k] = 1; let n = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+    if (!busy[k] || comp[k]) continue;
+    const st = [k]; comp[k] = ++id; let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
     while (st.length) {
-      const c = st.pop(), cx = c % gw, cy = (c - cx) / gw; n++;
+      const c = st.pop(), cx = c % gw, cy = (c - cx) / gw;
       x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); y0 = Math.min(y0, cy); y1 = Math.max(y1, cy);
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
         const nx = cx + dx, ny = cy + dy; if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
-        const nk = ny * gw + nx; if (busy[nk] && !seen[nk]) { seen[nk] = 1; st.push(nk); }
+        const nk = ny * gw + nx; if (busy[nk] && !comp[nk]) { comp[nk] = id; st.push(nk); }
       }
     }
-    const bw = (x1 - x0 + 1) * C / s, bh = (y1 - y0 + 1) * C / s;
-    if (bw > 60 && bh > 40 && n > (x1 - x0 + 1) * (y1 - y0 + 1) * 0.25)
-      out.push({ x0: x0 * C / s, y0: y0 * C / s, x1: Math.min(W, (x1 + 1) * C / s), y1: Math.min(H, (y1 + 1) * C / s), kind: 'image' });
+    // the block in bands, parted at its empty rows: a rule, an ornament and the line of text between them are three things
+    let b0 = null;
+    for (let gy = y0; gy <= y1 + 1; gy++) {
+      let has = false; if (gy <= y1) for (let gx = x0; gx <= x1; gx++) if (comp[gy * gw + gx] === id) { has = true; break; }
+      if (has && b0 == null) b0 = gy;
+      if (!has && b0 != null) { band(b0, gy - 1); b0 = null; }
+    }
+    function band(by0, by1) {
+      let bx0 = 1e9, bx1 = -1, n = 0;
+      for (let gy = by0; gy <= by1; gy++) for (let gx = x0; gx <= x1; gx++) if (comp[gy * gw + gx] === id) { n++; bx0 = Math.min(bx0, gx); bx1 = Math.max(bx1, gx); }
+      const bw = (bx1 - bx0 + 1) * C / s, bh = (by1 - by0 + 1) * C / s;
+      const box = { x0: bx0 * C / s, y0: by0 * C / s, x1: Math.min(W, (bx1 + 1) * C / s), y1: Math.min(H, (by1 + 1) * C / s) };
+      if (bw > 60 && bh > 40 && n > (bx1 - bx0 + 1) * (by1 - by0 + 1) * 0.25) { out.push(Object.assign(box, { kind: 'image' })); return; }
+      // a rule or an ornament across the page: wide, low, with a row of ink across most of it (a line of text has none).
+      // The band is parted again at its blank rows of pixels (a line of text just over a rule shares the cells with it)
+      if (bw < 90 || bh > 40) { if (window.peDebugFigs) window.peDebugFigs.push(['skip', box, bw, bh]); return; }
+      const X0 = bx0 * C, X1 = Math.min(cw, (bx1 + 1) * C), Y0 = Math.max(0, by0 * C - 2), Y1 = Math.min(ch, (by1 + 1) * C + 2);
+      const rows = [];
+      for (let y = Y0; y < Y1; y++) {
+        let dark = 0, ink = 0;
+        for (let x = X0; x < X1; x++) { const k = y * cw + x; if (covered[k]) continue; const q = k * 4, l = (px[q] * 299 + px[q + 1] * 587 + px[q + 2] * 114) / 1000; if (l < 225) ink++; if (l < 215) dark++; }
+        rows.push({ y, ink, cov: dark / (X1 - X0) });
+      }
+      let r0 = null;
+      for (let k = 0; k <= rows.length; k++) {
+        const on = k < rows.length && rows[k].ink > 0;
+        if (on && r0 == null) r0 = k;
+        if (!on && r0 != null) {
+          const part = rows.slice(r0, k), cov = Math.max(...part.map(r => r.cov));
+          if (window.peDebugFigs) window.peDebugFigs.push(['part', part[0].y / s, (part[part.length - 1].y + 1) / s, +cov.toFixed(2)]);
+          if (cov > 0.55) {
+            const y0r = Math.max(0, (part[0].y - 1) / s), y1r = Math.min(H, (part[part.length - 1].y + 2) / s), last = out[out.length - 1];
+            if (last && last.kind === 'rule' && last.x0 === box.x0 && y0r - last.y1 < 4) last.y1 = y1r;   // a double rule: one
+            else out.push(Object.assign({}, box, { y0: y0r, y1: y1r, kind: 'rule' }));
+          }
+          r0 = null;
+        }
+      }
+    }
+  }
+  // a picture drawn in lines (black on white, with few greys) is redrawn as lines: sharp at any size, and small
+  const imgs = out.filter(f => f.kind === 'image');
+  if (imgs.length) {
+    const s2 = 150 / 72, vp2 = page.getViewport({ scale: s2 });
+    const c2 = document.createElement('canvas'); c2.width = Math.ceil(vp2.width); c2.height = Math.ceil(vp2.height);
+    const g2 = c2.getContext('2d'); g2.fillStyle = '#fff'; g2.fillRect(0, 0, c2.width, c2.height);
+    await page.render({ canvasContext: g2, viewport: vp2 }).promise;
+    for (const f of imgs) {
+      const X0 = Math.floor(f.x0 * s2), Y0 = Math.floor(f.y0 * s2), w = Math.min(c2.width - X0, Math.ceil((f.x1 - f.x0) * s2)), h = Math.min(c2.height - Y0, Math.ceil((f.y1 - f.y0) * s2));
+      if (w < 2 || h < 2) continue;
+      const d = g2.getImageData(X0, Y0, w, h).data;
+      let ink = 0, mid = 0, dark = 0;
+      for (let q = 0; q < d.length; q += 4) { const l = (d[q] * 299 + d[q + 1] * 587 + d[q + 2] * 114) / 1000; if (l < 235) { ink++; if (l < 110) dark++; else mid++; } }
+      // (a light ground over most of it, too, is a photograph or a tint)
+      if (ink && mid < ink * 0.3 && ink < w * h * 0.6) f.kind = 'art';
+    }
+    c2.width = c2.height = 0;
   }
   return out;
+}
+
+/** How far a word in a scan leans: the shear (0, 0.06 … 0.36) that stands its strokes most upright, measured by how
+   sharply its ink gathers into columns once sheared back. → { t, gain } (gain: how much better than upright), or null */
+function peSlant(px, W, x0, y0, x1, y1) {
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(W, Math.ceil(x1)); y1 = Math.ceil(y1);
+  const w = x1 - x0, h = y1 - y0;
+  if (w < 10 || h < 10 || w > 4000) return null;
+  const xs = [], ys = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const q = ((y0 + y) * W + x0 + x) * 4;
+    if (px[q] * 0.3 + px[q + 1] * 0.59 + px[q + 2] * 0.11 < 140) { xs.push(x); ys.push(h - 1 - y); }
+  }
+  if (xs.length < 30) return null;
+  const score = t => {
+    const cols = new Float32Array(w + h + 2);
+    for (let k = 0; k < xs.length; k++) cols[Math.round(xs[k] - t * ys[k] + t * h)]++;
+    let s = 0; for (const c of cols) s += c * c; return s;
+  };
+  const s0 = score(0); let bt = 0, bs = s0;
+  for (const t of [0.06, 0.12, 0.18, 0.24, 0.3, 0.36]) { const v = score(t); if (v > bs) { bs = v; bt = t; } }
+  // (a leftward lean is a scan's skew or a stray mark, never italic)
+  return { t: bt, gain: bs / s0 };
+}
+
+/** Italic words in a scan: those that lean clearly more than the page's upright text. Short words (too few strokes
+   to measure) go with the words beside them in their line. */
+function peItalics(items) {
+  const m = items.filter(it => it.slant && it.s.length >= 4);
+  if (m.length < 8) return;
+  const base = peMedian(m.map(it => it.slant.t));
+  const lean = it => it.slant && it.slant.t - base >= 0.12 && it.slant.gain > 1.08;
+  const own = items.map(it => it.s.replace(/[^\p{L}]/gu, '').length >= 3 ? (lean(it) ? 1 : 0) : null);
+  items.forEach((it, k) => {
+    if (it.bigInitial) return;
+    if (own[k] != null) { it.i = own[k] === 1; return; }
+    // a short word: italic when the words either side of it in its line are (or the one it stands next to, at a line's end)
+    const sameLine = j => items[j] && items[j].tl != null && items[j].tl === it.tl && own[j] != null;
+    const prev = sameLine(k - 1) ? own[k - 1] : null, next = sameLine(k + 1) ? own[k + 1] : null;
+    it.i = (prev === 1 || prev == null) && (next === 1 || next == null) && (prev === 1 || next === 1) && (!it.slant || lean(it) || it.slant.t - base >= 0.09);
+  });
 }
 
 /** A scanned page read with text recognition: its words as text items (top-left origin, PDF units), each
@@ -253,6 +382,7 @@ async function peOcrItems(page, langs) {
   const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
   await page.render({ canvasContext: g, viewport: vp }).promise;
   const { data } = await w.recognize(cv, {}, { blocks: true, text: false });
+  const PW = cv.width, px = g.getImageData(0, 0, cv.width, cv.height).data;
   cv.width = cv.height = 0;
   const items = [];
   let lineNo = 0;
@@ -312,9 +442,11 @@ async function peOcrItems(page, langs) {
       const b = own ? x.bbox.y1 : baseAt(mid(x));
       const top = own ? x.bbox.y0 : b - asc, bottom = own ? x.bbox.y1 + (desc > 0 ? desc * 0.2 : 0) : b + desc;
       items.push({ s: peLig(x.text.trim()), x: x.bbox.x0 / scale, y: b / scale, w: (x.bbox.x1 - x.bbox.x0) / scale, size: own ? (x.bbox.y1 - x.bbox.y0) / scale : size, i: false, b: false, sc: false, mono: false, gl: false,
-        oy0: top / scale, oy1: bottom / scale, wt: x.bbox.y0 / scale, wb: x.bbox.y1 / scale, conf: x.confidence, tl: own ? null : lineNo });
+        oy0: top / scale, oy1: bottom / scale, wt: x.bbox.y0 / scale, wb: x.bbox.y1 / scale, conf: x.confidence, tl: own ? null : lineNo,
+        slant: peSlant(px, PW, x.bbox.x0, x.bbox.y0, x.bbox.x1, x.bbox.y1) });
     }
   }
+  peItalics(items);
   // words are items of their own: a space between each, as the gaps say
   return items;
 }
@@ -340,7 +472,7 @@ async function peReadPdf(data, opts, progress) {
     }
   } catch (_) {}
   const pages = [];
-  let ocrDone = 0, ocrTime = 0;
+  let ocrDone = 0, ocrTime = 0, layerPages = 0;
   for (let i = 1; i <= pdf.numPages; i++) {
     if (i % 5 === 1) progress(`Reading the PDF: page ${i} of ${pdf.numPages}`);
     const page = await pdf.getPage(i);
@@ -365,16 +497,23 @@ async function peReadPdf(data, opts, progress) {
     // a scanned page: a picture over most of the page, and no text, or only an invisible text layer from text recognition
     const textWords0 = items.reduce((n, it) => n + (it.s.match(/\p{L}+/gu) || []).length, 0);
     const big = figs.find(f => (f.x1 - f.x0) * (f.y1 - f.y0) > W * H * 0.5);
-    const scanned = !!big && (textWords0 < 5 || items.filter(it => it.gl).length > items.length / 2);
+    // a text layer that is not seen (drawn in render mode 3, as JSTOR's and the Internet Archive's are, or in Tesseract's
+    // glyphless font) lies over the picture of the page: the page is a scan, whatever its font
+    const invisible = peInvisibleShare(ops) > 0.8;
+    const scanned = !!big && (textWords0 < 5 || invisible || items.filter(it => it.gl).length > items.length / 2);
+    const layer = scanned && textWords0 >= 5;
+    if (layer) layerPages++;
     let ocr = false;
-    if (scanned && textWords0 < 5 && opts.ocr) {
+    // a scan is read again with text recognition (its own layer is often poor: letters spread out, words split),
+    // unless the PDF's own layer is asked for (faster)
+    if (scanned && opts.ocr && (textWords0 < 5 || opts.scanText !== 'layer')) {
       const left = ocrDone ? Math.round(ocrTime / ocrDone * (pdf.numPages - i + 1) / 60000) : null;
       progress(`Reading scanned page ${i} of ${pdf.numPages} (text recognition)${left != null ? ` · about ${left < 1 ? 'a minute' : left + ' min'} left` : '…'}`);
       const t0 = performance.now();
       items = await peOcrItems(page, opts.ocrLangs || ['nor', 'eng']);
       ocrTime += performance.now() - t0; ocrDone++;
       ocr = items.length > 0;
-    } else if (scanned && textWords0 >= 5) {   // its own text layer: the words' places are known already
+    } else if (layer) {   // its own text layer: the words' places are known already
       ocr = true;
       items.forEach(it => { it.oy0 = it.y - it.size * 0.85; it.oy1 = it.y + it.size * 0.28; it.conf = 100; });
     }
@@ -419,7 +558,7 @@ async function peReadPdf(data, opts, progress) {
       for (const ln of p.lines) {
         const r = ln.size / Bp, short = ln.items.length <= 3;
         // (a long line is not a heading; beside a drop cap its size is a poor guess)
-        if (short ? (r > 0.92 && r < 1.45) : (r > 0.92 && r < 1.5)) { ln.size = Bp; ln.items.forEach(it => { if (!it.dropcap) it.size = Bp; }); }
+        if (ln.besideCap || (short ? (r > 0.92 && r < 1.45) : (r > 0.92 && r < 1.5))) { ln.size = Bp; ln.items.forEach(it => { if (!it.dropcap) it.size = Bp; }); }
       }
       // a short line right under body text, at the usual spacing (a paragraph's last word or two), is body text too
       const ls = p.lines.slice().sort((a, b) => a.y - b.y);
@@ -436,7 +575,7 @@ async function peReadPdf(data, opts, progress) {
     }
     if (scanPages.length > pages.length / 2) B = Bs;
   }
-  const doc = { pdf, pages, B, outline, meta, labels, stop: opts.stop };
+  const doc = { pdf, pages, B, outline, meta, labels, stop: opts.stop, layerPages, scanText: opts.scanText };
   peAnalyse(doc, opts, []);
   return doc;
 }
@@ -453,7 +592,15 @@ function peAnalyse(doc, opts, rules) {
   const { pages, B, labels } = doc;
   const folios = rules.filter(r => r.kind === 'folio'), drops = rules.filter(r => r.kind === 'drop');
   // how each page comes into the EPUB: as text, as its words' pictures reflowed (a scan), or as one picture
-  doc.pageMode = new Map(pages.map(p => [p.n, p.ocr ? 'words' : p.scan ? 'picture' : 'text']));
+  // a rule drawn on every page (under the running head, over the notes) is the page's furniture, not the book's
+  const ruleKey = f => Math.round(f.y0 / 6) + ':' + Math.round((f.x1 - f.x0) / 12);
+  const ruleCount = new Map();
+  pages.forEach(p => new Set((p.figs || []).filter(f => f.kind === 'rule').map(ruleKey)).forEach(k => ruleCount.set(k, (ruleCount.get(k) || 0) + 1)));
+  pages.forEach(p => { const f = p.figs || []; for (let k = f.length - 1; k >= 0; k--) if (f[k].kind === 'rule' && ruleCount.get(ruleKey(f[k])) >= 3) f.splice(k, 1); });
+  // scanned pages: word images, unless the book is asked for as text (rule 'scanmode'); one page can still differ ('pagemode')
+  const scanAs = (rules.find(r => r.kind === 'scanmode') || {}).mode === 'text' ? 'text' : 'words';
+  doc.scanAs = scanAs;
+  doc.pageMode = new Map(pages.map(p => [p.n, p.ocr ? scanAs : p.scan ? 'picture' : 'text']));
   rules.filter(r => r.kind === 'pagemode').forEach(r => { if (r.mode !== 'words' || pages[r.page - 1].ocr) doc.pageMode.set(r.page, r.mode); });
   pages.forEach(p => {
     const edge = Math.max(p.H * 0.08, 40);
@@ -549,7 +696,7 @@ function peBlocks(doc) {
       const s = it.s;
       const mark = it.sup && PE_MARK.test(s.trim());
       if (mark && out.kind !== 'fn') { out.runs.push({ ref: s.trim(), refPage: ln.page, x: it.x, w: it.w, size: it.size }); continue; }
-      out.runs.push({ s, i: it.i, b: it.b, sc: it.sc, mono: it.mono, sup: it.sup && !mark, sub: it.sub, x: it.x, w: it.w, size: it.size, y: it.y, ocr: it.ocr, ox: it.ox, ow: it.ow, oy: it.oy, conf: it.conf, osize: it.osize, wb: it.wb, wt: it.wt });
+      out.runs.push({ s, i: it.i, b: it.b, sc: it.sc, mono: it.mono, sup: it.sup && !mark, sub: it.sub, x: it.x, w: it.w, size: it.size, y: it.y, ocr: it.ocr, ox: it.ox, ow: it.ow, oy: it.oy, conf: it.conf, osize: it.osize, wb: it.wb, wt: it.wt, dc: !!it.dropcap });
     }
   };
   // joins a line onto a block: a space between, or a word broken over the lines put back together
@@ -564,8 +711,8 @@ function peBlocks(doc) {
       const texts = blk.runs.filter(r => r.s != null && r.s !== ''), lt = texts[texts.length - 1], pt = texts[texts.length - 2];
       const lower = firstItem && /^\p{Ll}/u.test(firstItem.s);
       const nextWord = ((firstItem && firstItem.s.match(/^\p{L}+/u)) || [''])[0];
-      if (lower && /\p{L}[-‐­]$/u.test(lt.s)) { if (!keepHyphen((lt.s.match(/(\p{L}+)[-‐­]$/u) || ['', ''])[1], nextWord)) { if (lt.ocr) { lt.trim = 1 / lt.s.length; lt.glue = true; } lt.s = lt.s.slice(0, -1); } else lt.s = lt.s.slice(0, -1) + '-'; joined = true; }
-      else if (lower && /^[-‐­]$/.test(lt.s) && pt && /\p{L}$/u.test(pt.s)) { lt.s = keepHyphen((pt.s.match(/(\p{L}+)$/u) || ['', ''])[1], nextWord) ? '-' : ''; if (pt.ocr && !lt.s) pt.glue = true; joined = true; }
+      if (lower && /\p{L}[-‐­‑¬]$/u.test(lt.s)) { if (!keepHyphen((lt.s.match(/(\p{L}+)[-‐­‑¬]$/u) || ['', ''])[1], nextWord)) { if (lt.ocr) { lt.trim = 1 / lt.s.length; lt.glue = true; } lt.s = lt.s.slice(0, -1); } else lt.s = lt.s.slice(0, -1) + '-'; joined = true; }
+      else if (lower && /^[-‐­‑¬]$/.test(lt.s) && pt && /\p{L}$/u.test(pt.s)) { lt.s = keepHyphen((pt.s.match(/(\p{L}+)$/u) || ['', ''])[1], nextWord) ? '-' : ''; if (pt.ocr && !lt.s) pt.glue = true; joined = true; }
       else blk.runs.push({ s: ' ' });
     }
     // gaps inside the line
@@ -754,6 +901,7 @@ function peBlocks(doc) {
         const ended = PE_END.test(pl.text);
         if (Math.abs(pl.size - s) > Math.max(0.6, B * 0.06)) cont = false;
         else if (bullet) cont = false;
+        else if (samePage && pl.besideCap && ln.y > pl.y && ln.y - pl.y < Math.max(G, s * 1.15) * 1.45) cont = true;   // on from a line beside a drop cap
         else if (samePage) {
           const dy = ln.y - pl.y;
           if (para.float) cont = Math.abs(ln.x0 - (para.lines.length > 1 ? para.lines[para.lines.length - 1].x0 : e.L)) < 0.6 * s && !(prevShort || ended);
@@ -929,6 +1077,7 @@ function peRunsHtml(runs, ctx) {
         continue;
       }
     }
+    if (r.dc && r.s.trim()) { close(); out += `<span class="dropcap">${peEsc(r.s.trim())}</span>`; continue; }   // a big first letter, as a big first letter
     if (/^\s+$/.test(r.s)) {   // a plain space: it joins whatever style is on either side
       const nx = runs.slice(k + 1).find(q => q.s && q.s.trim() || q.page || q.ref != null);
       if (open && nx && nx.s && same(open, tagsOf(nx))) { out += ' '; continue; }
@@ -1061,13 +1210,18 @@ function peChapters(doc, st, opts) {
       } else if (b.kind === 'center') html.push(`<p class="center">${inner()}</p>`);
       else if (b.kind === 'right') html.push(`<p class="right">${inner()}</p>`);
       else if (b.kind === 'margin') html.push(`<aside class="marginnote">${inner()}</aside>`);
-      else if (b.kind === 'p') html.push(`<p${b.indented ? '' : ' class="noindent"'}>${inner()}</p>`);
+      else if (b.kind === 'p') { const t = inner(); html.push(`<p${b.indented && !/^(<[^>]+>)*<span class="dropcap">/.test(t) ? '' : ' class="noindent"'}>${t}</p>`); }
       else if (b.kind === 'fig') {
         const name = `fig-${String(++fig).padStart(3, '0')}`;
         b.imageName = name;
         const lead = b.runs.filter(r => r.page).map(r => ctx.marker(r.page)).join('');
         const cap = b.caption ? `<figcaption>${peRunsHtml(b.caption.runs, ctx)}</figcaption>` : '';
-        html.push(lead + `<figure id="${name}"><img src="images/${name}.${b.fig.kind === 'image' || b.fig.kind === 'page' ? 'jpg' : 'png'}" alt="${b.caption ? peEsc(b.caption.runs.filter(r => r.s).map(r => r.s).join('').trim().slice(0, 200)) : ''}"/>${cap}</figure>`);
+        const ext = b.fig.kind === 'image' || b.fig.kind === 'page' ? 'jpg' : b.fig.kind === 'rule' || b.fig.kind === 'art' ? 'svg' : 'png';
+        // a rule or an ornament: as wide, against the text, as it is on the page
+        const pg = doc.pages[b.pdfPage - 1], tw = pg && pg.lines.length ? Math.max(...pg.lines.map(l => l.x1)) - Math.min(...pg.lines.map(l => l.x0)) : 0;
+        const deco = b.fig.kind === 'rule';
+        const wide = deco && tw > 0 ? ` style="width:${Math.min(100, Math.round((b.fig.x1 - b.fig.x0) / tw * 100))}%"` : '';
+        html.push(lead + `<figure id="${name}"${deco ? ' class="decoration"' : ''}><img src="images/${name}.${ext}"${wide} alt="${b.caption ? peEsc(b.caption.runs.filter(r => r.s).map(r => r.s).join('').trim().slice(0, 200)) : ''}"/>${cap}</figure>`);
       } else if (b.kind === 'table') {
         const lead = b.runs.filter(r => r.page).map(r => ctx.marker(r.page)).join('');
         const cell = (c, tag) => `<${tag}>${peRunsHtml(peCellRuns(c), ctx)}</${tag}>`;
@@ -1208,7 +1362,8 @@ async function peImages(doc, st, progress) {
   for (const [n, bs] of byPage) {
     progress(`Cutting out the pictures: ${++done} of ${byPage.size} pages`);
     const page = await doc.pdf.getPage(n);
-    const scale = bs.some(b => b.fig.kind === 'page') ? 1600 / page.getViewport({ scale: 1 }).width : 2;
+    // (lines to be redrawn are read finely: four pixels to the point)
+    const scale = bs.some(b => b.fig.kind === 'page') ? 1600 / page.getViewport({ scale: 1 }).width : bs.some(b => b.fig.kind === 'rule' || b.fig.kind === 'art') ? 4 : 2;
     const vp = page.getViewport({ scale });
     const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
     const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
@@ -1219,6 +1374,10 @@ async function peImages(doc, st, progress) {
       const w = Math.min(cv.width - x, Math.ceil((f.x1 - f.x0 + 2 * pad) * scale)), hgt = Math.min(cv.height - y, Math.ceil((f.y1 - f.y0 + 2 * pad) * scale));
       const c2 = document.createElement('canvas'); c2.width = w; c2.height = hgt;
       c2.getContext('2d').drawImage(cv, x, y, w, hgt, 0, 0, w, hgt);
+      if (f.kind === 'rule' || f.kind === 'art') {
+        list.push({ name: `${b.imageName}.svg`, blob: new Blob([await peSvg(c2, w, hgt, scale)], { type: 'image/svg+xml' }), type: 'image/svg+xml' });
+        continue;
+      }
       const jpg = f.kind === 'image' || f.kind === 'page';
       const blob = await new Promise(r => c2.toBlob(r, jpg ? 'image/jpeg' : 'image/png', 0.88));
       list.push({ name: `${b.imageName}.${jpg ? 'jpg' : 'png'}`, blob, type: jpg ? 'image/jpeg' : 'image/png' });
@@ -1226,6 +1385,35 @@ async function peImages(doc, st, progress) {
     page.cleanup();
   }
   return list;
+}
+
+/** A picture in black lines as an SVG: its ink as shapes (runs of dark pixels, stacked where they line up), drawn
+   at the size of the picture on the page. Too intricate a picture (a halftone photograph) goes in as it is. */
+async function peSvg(cv, w, h, scale) {
+  const d = cv.getContext('2d').getImageData(0, 0, w, h).data;
+  const dark = (x, y) => { const q = (y * w + x) * 4; return (d[q] * 299 + d[q + 1] * 587 + d[q + 2] * 114) / 1000 < 150; };
+  const rects = []; let open = new Map(), sum = 0, n = 0;
+  for (let y = 0; y < h && rects.length <= 12000; y++) {
+    const next = new Map();
+    for (let x = 0; x < w;) {
+      if (!dark(x, y)) { x++; continue; }
+      let e = x; while (e < w && dark(e, y)) e++;
+      const key = x * 65536 + e, o = open.get(key);
+      if (o) { o.h++; next.set(key, o); } else { const r = { x, y, w: e - x, h: 1 }; rects.push(r); next.set(key, r); }
+      x = e;
+    }
+    open = next;
+  }
+  for (let q = 0; q < d.length; q += 4) { const l = (d[q] * 299 + d[q + 1] * 587 + d[q + 2] * 114) / 1000; if (l < 150) { sum += l; n++; } }
+  const ink = n ? Math.round(Math.min(60, sum / n)) : 30, col = '#' + ink.toString(16).padStart(2, '0').repeat(3);
+  const W = +(w / scale * 2).toFixed(1), H = +(h / scale * 2).toFixed(1);   // (the size a picture of it would have: two pixels to the point)
+  const head = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">`;
+  if (rects.length > 12000) {
+    const png = await new Promise(r => cv.toBlob(r, 'image/png'));
+    const b64 = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(png); });
+    return `${head}<image width="${w}" height="${h}" xlink:href="${b64}"/></svg>`;
+  }
+  return `${head}<path fill="${col}" d="${rects.map(r => `M${r.x} ${r.y}h${r.w}v${r.h}h-${r.w}z`).join('')}"/></svg>`;
 }
 
 /** The book's language, from the PDF or its words. */
