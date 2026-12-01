@@ -1063,8 +1063,8 @@ fun SettingsScreen(
 
             }
 
-            SettingsGroup("dictation", "Dictation", "dictation microphone speech whisper offline voice", settingsQuery, groupPositions, settingsPage) {
-                DictationSettingsSection()
+            SettingsGroup("voice", "Voice", "voice voices dictation microphone speech whisper offline model transcription transcribe recording read aloud tts text to speech piper preview download remove", settingsQuery, groupPositions, settingsPage) {
+                VoiceSettingsPage()
 
             }
 
@@ -1350,7 +1350,7 @@ private fun MetadataToggleRow(
 /** The groups of Settings, in the web view's order (SettingsApi groups first, then the tablet's own). */
 private val SETTINGS_GROUPS = listOf(
     "ai" to "AI", "notes" to "Notes & export", "cite" to "Citations", "reading" to "Reading",
-    "text" to "Text & layout", "library" to "Library & screen", "dictation" to "Dictation",
+    "text" to "Text & layout", "library" to "Library & screen", "voice" to "Voice",
     "sync" to "Sync & web view", "storage" to "Storage & backup"
 )
 

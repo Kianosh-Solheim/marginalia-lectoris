@@ -58,8 +58,8 @@ object LocalWhisper {
 
     /** Models: Norwegian → NB-Whisper (National Library of Norway); English or unknown → OpenAI's multilingual Whisper. */
     internal data class Model(val file: String, val url: String, val bytes: Long)
-    private val NORWEGIAN = Model("nb-whisper-small-q5_0.bin", "https://huggingface.co/NbAiLab/nb-whisper-small/resolve/main/ggml-model-q5_0.bin", 175_209_680)
-    private val MULTILINGUAL = Model("whisper-small-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin", 190_085_487)
+    internal val NORWEGIAN = Model("nb-whisper-small-q5_0.bin", "https://huggingface.co/NbAiLab/nb-whisper-small/resolve/main/ggml-model-q5_0.bin", 175_209_680)
+    internal val MULTILINGUAL = Model("whisper-small-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin", 190_085_487)
 
     internal fun modelFor(language: String) = if (language == "no") NORWEGIAN else MULTILINGUAL
     internal fun modelDir(context: Context) = File(context.filesDir, "whisper").apply { mkdirs() }

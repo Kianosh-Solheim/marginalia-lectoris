@@ -135,8 +135,8 @@ object Dictation {
     fun goesOnline(context: Context): Boolean =
         mode(context) != "offline" && provider(context) != null && NoteAiAssistant.isInternetAvailable(context)
 
-    private val FAST_NORWEGIAN = LocalWhisper.Model("nb-whisper-base-q5_0.bin", "https://huggingface.co/NbAiLab/nb-whisper-base/resolve/main/ggml-model-q5_0.bin", 55_300_000)
-    private val FAST_MULTILINGUAL = LocalWhisper.Model("whisper-base-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin", 59_700_000)
+    internal val FAST_NORWEGIAN = LocalWhisper.Model("nb-whisper-base-q5_0.bin", "https://huggingface.co/NbAiLab/nb-whisper-base/resolve/main/ggml-model-q5_0.bin", 55_300_000)
+    internal val FAST_MULTILINGUAL = LocalWhisper.Model("whisper-base-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin", 59_700_000)
 
     private fun modelFile(context: Context, language: String): Pair<File, LocalWhisper.Model> {
         val l = language(language)
@@ -151,6 +151,9 @@ object Dictation {
 
     fun hasPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Recording, writing or downloading a model right now. */
+    fun isBusy(): Boolean = busy()
 
     private fun busy(): Boolean = state.value.phase.let { it == Phase.RECORDING || it == Phase.TRANSCRIBING || it == Phase.DOWNLOADING }
 
