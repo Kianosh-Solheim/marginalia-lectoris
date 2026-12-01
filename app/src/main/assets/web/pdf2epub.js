@@ -1312,7 +1312,26 @@ span.ow { display: inline-block; overflow: hidden; color: transparent; backgroun
 span.owj { white-space: nowrap; }
 span.ow::selection { color: transparent; background: rgba(60, 120, 220, .3); }
 .table-wrap { overflow-x: auto; }
+.align-left { text-align: left; } .align-center { text-align: center; text-indent: 0; } .align-right { text-align: right; text-indent: 0; } .align-justify { text-align: justify; }
+.size-xs { font-size: .75em; } .size-s { font-size: .875em; } .size-l { font-size: 1.2em; } .size-xl { font-size: 1.5em; }
+.space-before { margin-top: 1.2em; } .space-after { margin-bottom: 1.2em; } p.indent { text-indent: 1.3em; }
+.font-serif { font-family: Georgia, "Times New Roman", serif; } .font-sans { font-family: "Helvetica Neue", Arial, sans-serif; } .font-mono { font-family: Menlo, Consolas, monospace; }
+.font-garamond { font-family: "EB Garamond", Garamond, Georgia, serif; } .font-baskerville { font-family: "Libre Baskerville", Baskerville, Georgia, serif; } .font-inter { font-family: Inter, "Helvetica Neue", Arial, sans-serif; }
 `;
+
+/** The fonts the workshop can put into a book (free, SIL Open Font License; the Latin set, with æ, ø and å):
+   class → family and its files (weight, style). */
+const PE_FONTS = {
+  'font-garamond': { family: 'EB Garamond', file: 'eb-garamond', faces: [[400, 'normal'], [400, 'italic'], [700, 'normal'], [700, 'italic']] },
+  'font-baskerville': { family: 'Libre Baskerville', file: 'libre-baskerville', faces: [[400, 'normal'], [400, 'italic'], [700, 'normal']] },
+  'font-inter': { family: 'Inter', file: 'inter', faces: [[400, 'normal'], [400, 'italic'], [700, 'normal'], [700, 'italic']] },
+};
+const peFontFile = (f, [w, st]) => `${f.file}-latin-${w}-${st}.woff2`;
+/** @font-face rules for the fonts (classes) given, their files under the prefix. */
+function peFontFaces(prefix, classes) {
+  return classes.filter(c => PE_FONTS[c]).map(c => { const f = PE_FONTS[c];
+    return f.faces.map(fc => `@font-face { font-family: "${f.family}"; font-weight: ${fc[0]}; font-style: ${fc[1]}; src: url("${prefix}${peFontFile(f, fc)}") format("woff2"); }`).join('\n'); }).join('\n');
+}
 
 /** Pictures: each figure cut out of the page, drawn at twice its size; and the scanned pages whose words are
    shown as pictures, as ink on a clear ground (so the reader's paper shows through). */
@@ -1465,8 +1484,15 @@ async function peWrite(result, meta, opts, progress = () => {}) {
       cover = { blob, ext: 'jpg', type: 'image/jpeg' };
     } catch (e) { console.warn('cover', e); }
   }
+  // the fonts the book was given in the workshop go into it (only those used)
+  const used = Object.keys(PE_FONTS).filter(c => chapters.some(ch => ch.html.includes(c)));
+  const fontFiles = [];
+  for (const c of used) for (const fc of PE_FONTS[c].faces) {
+    const name = peFontFile(PE_FONTS[c], fc);
+    try { const r = await fetch('fonts/' + name); if (r.ok) fontFiles.push({ name, blob: await r.blob(), type: 'font/woff2' }); } catch (e) { console.warn('font', name, e); }
+  }
   const blob = await wcEpub(chs, { title: meta.title, authors: meta.authors || [], lang, publisher: meta.publisher || '', date: meta.date || '', isbn: '', doi: '' },
-    { list }, { cover, showPages: opts.showPages, noTitlePage: true, extraCss: PE_CSS + '\n' + peScanCss(list, im => 'images/' + im.name) });
+    { list: list.concat(fontFiles) }, { cover, showPages: opts.showPages, noTitlePage: true, extraCss: PE_CSS + '\n' + peFontFaces('images/', used) + '\n' + peScanCss(list, im => 'images/' + im.name) });
   const pages = chs.flatMap(c => c.pdfPages.map(([label, id, n]) => ({ label, pdfPage: n, href: c.file + '#' + id }))).map(p => Object.assign(p, { href: 'OEBPS/' + p.href }));
   return { blob, pages, lang };
 }

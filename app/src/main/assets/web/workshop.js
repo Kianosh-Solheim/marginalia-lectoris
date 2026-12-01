@@ -142,7 +142,103 @@ async function showWorkshop(params) {
       } }, 'Recognised text'),
       h('span', { class: 'spacer' }),
       h('span', { class: 'muted ws-tip' }, 'Drag a yellow page label to the word its page begins with. Click a scanned word to correct its text.')),
+    styleBar(),
     frame);
+
+  // ---- styles: alignment, font, size, spacing, small capitals, underline, colour. Kept as classes in the book
+  // (align-*, font-*, size-*, space-*), so they can be changed again and the reader's own settings still apply.
+  // With nothing selected a style is for the whole paragraph; with words selected, for those words.
+  function styleBar() {
+    const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,aside,td,th,dt,dd';
+    const GROUPS = { align: ['align-left', 'align-center', 'align-right', 'align-justify', 'center', 'right'], size: ['size-xs', 'size-s', 'size-l', 'size-xl'],
+      font: ['font-serif', 'font-sans', 'font-mono', ...Object.keys(PE_FONTS)] };
+    const OURS = [...GROUPS.align, ...GROUPS.size, ...GROUPS.font, 'space-before', 'space-after', 'indent'];
+    const doc = () => frame.contentDocument;
+    const range = () => { const d = doc(), sel = d && d.getSelection(); return sel && sel.rangeCount ? sel.getRangeAt(0) : null; };
+    const elOf = n => n && (n.nodeType === 1 ? n : n.parentElement);
+    const inBook = n => n && n.closest && n.closest('section.ws-ch');
+    // the paragraphs the selection is in (the innermost: a paragraph inside a quotation, not the quotation)
+    const blocks = () => {
+      const r = range(); if (!r || !inBook(elOf(r.startContainer))) return [];
+      if (r.collapsed) { const b = elOf(r.startContainer).closest(BLOCKS); return b ? [b] : []; }
+      return [...doc().querySelectorAll('section.ws-ch :is(' + BLOCKS + ')')].filter(b => r.intersectsNode(b) && !b.querySelector(BLOCKS));
+    };
+    const words = () => { const r = range(); return r && !r.collapsed && inBook(elOf(r.commonAncestorContainer)) ? r : null; };
+    const done = () => { markDirty(); show(); };
+    // the selected words in a span of their own (through the editor's own wrapping, which copes with any selection)
+    const wrap = make => {
+      const d = doc(); d.execCommand('styleWithCSS', false, false); d.execCommand('fontName', false, 'ws-mark');
+      const made = [];
+      d.querySelectorAll('font[face="ws-mark"]').forEach(f => { const sp = make(); sp.append(...f.childNodes); f.replaceWith(sp); made.push(sp); });
+      return made;
+    };
+    const setGroup = (group, cls) => {
+      if (words()) {
+        const made = wrap(() => { const sp = doc().createElement('span'); if (cls) sp.className = cls; return sp; });
+        // the same kind of style inside: the new one is the one wanted
+        made.forEach(sp => sp.querySelectorAll('span').forEach(x => { if (x.classList.contains('ow') || x.classList.contains('pagenum')) return; x.classList.remove(...GROUPS[group]); if (!x.className) x.replaceWith(...x.childNodes); }));
+        made.forEach(sp => { if (!sp.className) sp.replaceWith(...sp.childNodes); });
+      } else blocks().forEach(b => { b.classList.remove(...GROUPS[group]); if (cls) b.classList.add(cls); if (!b.className) b.removeAttribute('class'); });
+      done();
+    };
+    const align = (cls, tip, lines) => h('button', { class: 'btn quiet ws-al', 'data-cls': cls, title: tip, onmousedown: e => e.preventDefault(),
+      onclick: () => { blocks().forEach(b => { b.classList.remove(...GROUPS.align); if (cls !== 'align-left' || getComputedStyle(b).textAlign !== 'left') b.classList.add(cls); }); done(); } },
+      svgIcon(lines));
+    const svgIcon = lines => { const ns = 'http://www.w3.org/2000/svg', sv = document.createElementNS(ns, 'svg'); sv.setAttribute('viewBox', '0 0 16 14'); sv.setAttribute('width', '16'); sv.setAttribute('height', '14');
+      lines.forEach(([x0, x1], k) => { const l = document.createElementNS(ns, 'line'); Object.entries({ x1: x0, x2: x1, y1: 2 + k * 3.3, y2: 2 + k * 3.3, stroke: 'currentColor', 'stroke-width': 1.6 }).forEach(([a, v]) => l.setAttribute(a, v)); sv.append(l); }); return sv; };
+    const fontSel = h('select', { class: 'ws-sel', title: 'Font: for the selected words, or the whole paragraph. The three last are put into the EPUB, so they look the same in any reader', onchange: () => { setGroup('font', fontSel.value); } },
+      h('option', { value: '' }, 'Book’s font'), h('option', { value: 'font-serif' }, 'Serif'), h('option', { value: 'font-sans' }, 'Sans serif'), h('option', { value: 'font-mono' }, 'Monospace'),
+      ...Object.entries(PE_FONTS).map(([c, f]) => h('option', { value: c }, f.family + ' ◆')));
+    const sizeSel = h('select', { class: 'ws-sel', title: 'Size: for the selected words, or the whole paragraph', onchange: () => { setGroup('size', sizeSel.value); } },
+      ...[['size-xs', 'Smallest'], ['size-s', 'Small'], ['', 'Normal size'], ['size-l', 'Large'], ['size-xl', 'Largest']].map(([v, t]) => h('option', { value: v }, t)));
+    const toggle = (cls, label, tip) => h('button', { class: 'chip ws-sp', 'data-cls': cls, title: tip, onmousedown: e => e.preventDefault(),
+      onclick: () => { const bs = blocks(); const on = bs.length && bs.every(b => b.classList.contains(cls)); bs.forEach(b => b.classList.toggle(cls, !on)); done(); } }, label);
+    const indentBtn = h('button', { class: 'chip', title: 'Indent the first line of the paragraph, or not', onmousedown: e => e.preventDefault(),
+      onclick: () => { blocks().filter(b => b.tagName === 'P').forEach(b => { const ind = parseFloat(getComputedStyle(b).textIndent) > 0; b.classList.remove('indent', 'noindent'); b.classList.add(ind ? 'noindent' : 'indent'); }); done(); } }, 'Indent');
+    const scBtn = h('button', { class: 'btn quiet', title: 'Small capitals (the selected words)', onmousedown: e => e.preventDefault(), onclick: () => {
+      const r = words(); if (!r) return;
+      const inSc = elOf(r.commonAncestorContainer).closest('span.smallcaps');
+      if (inSc) inSc.replaceWith(...inSc.childNodes); else wrap(() => { const sp = doc().createElement('span'); sp.className = 'smallcaps'; return sp; });
+      done(); } }, h('span', { style: 'font-variant: small-caps' }, 'Sc'));
+    const uBtn = h('button', { class: 'btn quiet', title: 'Underline (Ctrl+U)', onmousedown: e => e.preventDefault(), onclick: () => { exec('underline'); done(); } }, h('u', null, 'U'));
+    const colour = h('input', { type: 'color', class: 'ws-colour', value: '#8a1c1c', title: 'Colour of the selected words' });
+    let colourRange = null;
+    colour.addEventListener('pointerdown', () => { const r = words(); colourRange = r ? r.cloneRange() : null; });
+    colour.addEventListener('change', () => {
+      if (!colourRange) return;
+      const sel = doc().getSelection(); sel.removeAllRanges(); sel.addRange(colourRange);
+      wrap(() => { const sp = doc().createElement('span'); sp.className = 'tc'; sp.style.color = colour.value; return sp; });
+      colourRange = null; done();
+    });
+    const clearBtn = h('button', { class: 'btn quiet', title: 'Take away the styles given here (alignment, font, size, spacing, small capitals, underline, colour) from the selected words, or the whole paragraph', onmousedown: e => e.preventDefault(), onclick: () => {
+      const r = words(), bs = blocks();
+      const spans = r ? [...doc().querySelectorAll('section.ws-ch span, section.ws-ch u')].filter(x => r.intersectsNode(x)) : bs.flatMap(b => [...b.querySelectorAll('span, u')]);
+      spans.forEach(x => {
+        if (x.classList.contains('ow') || x.classList.contains('owj') || x.classList.contains('pagenum') || x.classList.contains('dropcap')) return;
+        if (x.tagName === 'U' || x.classList.contains('tc') || x.classList.contains('smallcaps')) { x.replaceWith(...x.childNodes); return; }
+        x.classList.remove(...OURS); if (!x.className) x.replaceWith(...x.childNodes);
+      });
+      if (!r) bs.forEach(b => { b.classList.remove(...OURS); if (!b.className) b.removeAttribute('class'); });
+      done(); } }, 'Clear style');
+    // the bar shows the style where the caret is
+    function show() {
+      const r = range(); const at = r && elOf(r.startContainer); if (!at || !inBook(at)) return;
+      const find = list => { for (let e = at; e && !e.matches('section.ws-ch'); e = e.parentElement) { const c = list.find(k => e.classList.contains(k)); if (c) return c; } return ''; };
+      fontSel.value = find(GROUPS.font); sizeSel.value = find(GROUPS.size);
+      const b = at.closest(BLOCKS), ta = b ? getComputedStyle(b).textAlign : '';
+      bar.querySelectorAll('.ws-al').forEach(x => x.classList.toggle('on', ('align-' + (ta === 'start' ? 'left' : ta)) === x.dataset.cls));
+      bar.querySelectorAll('.ws-sp').forEach(x => x.classList.toggle('on', !!b && b.classList.contains(x.dataset.cls)));
+    }
+    S.showStyle = show;
+    const bar = h('div', { class: 'ws-bar ws-stylebar' },
+      align('align-left', 'Align left', [[1, 15], [1, 10], [1, 13], [1, 8]]), align('align-center', 'Centre', [[1, 15], [4, 12], [2, 14], [5, 11]]),
+      align('align-right', 'Align right', [[1, 15], [6, 15], [3, 15], [8, 15]]), align('align-justify', 'Justify', [[1, 15], [1, 15], [1, 15], [1, 9]]),
+      h('span', { class: 'rsep' }), fontSel, sizeSel,
+      h('span', { class: 'rsep' }), scBtn, uBtn, colour,
+      h('span', { class: 'rsep' }), indentBtn, toggle('space-before', 'Space above', 'A blank line’s space above the paragraph'), toggle('space-after', 'Space below', 'A blank line’s space below the paragraph'),
+      h('span', { class: 'spacer' }), clearBtn);
+    return bar;
+  }
   const cols = h('div', { class: 'ws-cols' }, left, right);
   main.append(top, cols);
   const fit = () => { const t = main.getBoundingClientRect().top; main.style.height = Math.max(300, window.innerHeight - t) + 'px'; };
@@ -219,7 +315,7 @@ async function showWorkshop(params) {
     const imgUrl = new Map((S.images || []).map(im => [im.name, im.url]));
     const body = S.chapters.map((c, i) => `<section class="ws-ch" data-ch="${i}" contenteditable="true" spellcheck="false">${c.html}</section>`).join('');
     const scanCss = peScanCss(S.images || [], im => im.url);
-    frame.srcdoc = `<!doctype html><html lang="${peLanguage(S.doc)}"><head><meta charset="utf-8"><style>${WC_CSS}${PE_CSS}${WS_CSS}${scanCss}</style></head><body>${body}</body></html>`;
+    frame.srcdoc = `<!doctype html><html lang="${peLanguage(S.doc)}"><head><meta charset="utf-8"><style>${WC_CSS}${PE_CSS}${peFontFaces('fonts/', Object.keys(PE_FONTS))}${WS_CSS}${scanCss}</style></head><body>${body}</body></html>`;
     clear(chapSel).append(...S.chapters.map((c, i) => h('option', { value: i }, (c.title || `Part ${i + 1}`) + (c.pageList.length ? ` (p. ${c.pageList[0][0]})` : ''))));
     frame.onload = () => {
       const d = frame.contentDocument; if (!d) return;
@@ -255,7 +351,7 @@ async function showWorkshop(params) {
       });
       d.addEventListener('dragend', () => { dragged = null; });
       d.addEventListener('input', markDirty);
-      d.addEventListener('selectionchange', () => { clearTimeout(followT); followT = setTimeout(() => follow(true), 120); });
+      d.addEventListener('selectionchange', () => { clearTimeout(followT); followT = setTimeout(() => { follow(true); if (S.showStyle) S.showStyle(); }, 120); });
       frame.contentWindow.addEventListener('scroll', () => { if (Date.now() < quietUntil) return; clearTimeout(followT); followT = setTimeout(() => follow(false), 150); }, { passive: true });
       d.addEventListener('keydown', e => { if (e.key === 'Escape' && S.mode !== 'read') setMode('read'); });
       showHere();
@@ -429,7 +525,8 @@ async function showWorkshop(params) {
       const swap = (sel, tag) => c.querySelectorAll(sel).forEach(x => { const y = d.createElement(tag); y.append(...x.childNodes); x.replaceWith(y); });
       swap('i', 'em'); swap('b', 'strong');
       c.querySelectorAll('span[style]:not([class]):not([id]), font').forEach(x => x.replaceWith(...x.childNodes));   // what the editor put in, not the book's own spans (page markers…)
-      c.querySelectorAll('[style]:not(span.ow)').forEach(x => x.removeAttribute('style'));
+      c.querySelectorAll('[style]:not(span.ow):not(span.tc):not(figure.decoration img)').forEach(x => x.removeAttribute('style'));
+      c.querySelectorAll('span.tc').forEach(x => { const col = x.style.color; x.removeAttribute('style'); if (col) x.style.color = col; else x.replaceWith(...x.childNodes); });   // a colour, and nothing else
       // headings: ids for the contents, and the part's title
       let k = 0;
       c.querySelectorAll('h1, h2').forEach(x => { if (!x.id) { while (c.querySelector('#hw' + i + '-' + (++k))) {} x.id = 'hw' + i + '-' + k; } });
