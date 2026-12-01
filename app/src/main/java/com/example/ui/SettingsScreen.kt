@@ -131,6 +131,16 @@ fun SettingsScreen(
     val settingsScroll = rememberScrollState()
     var settingsQuery by remember { mutableStateOf("") }
     val groupPositions = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    // Settings are pages: one group is shown at a time. Wide screens keep the list of pages on the
+    // left; narrow ones show the list first and a page has Back. "Find a setting" searches every page.
+    var chosenSettingsPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val wideSettings = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+    val searchingSettings = settingsQuery.isNotBlank()
+    val settingsPage = chosenSettingsPage ?: if (wideSettings) SETTINGS_GROUPS.first().first else null
+    val settingsListOnly = !wideSettings && settingsPage == null && !searchingSettings
+    val onSettingsPage = !wideSettings && settingsPage != null && !searchingSettings
+    androidx.activity.compose.BackHandler(enabled = onSettingsPage) { chosenSettingsPage = null }
+    androidx.compose.runtime.LaunchedEffect(settingsPage) { settingsScroll.scrollTo(0) }
 
     // Saved straight away, as in the web view: every change is written after a short pause (no Save button).
     // The storage location is the exception: it moves the library, so it waits for "Use this storage".
@@ -174,14 +184,14 @@ fun SettingsScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            text = "Settings",
+                            text = if (onSettingsPage) SETTINGS_GROUPS.firstOrNull { it.first == settingsPage }?.second ?: "Settings" else "Settings",
                             style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
                             fontWeight = FontWeight.Bold,
                             color = Color.Black
                         )
                     },
                     navigationIcon = {
-                        IconButton(onClick = onNavigateBack) {
+                        IconButton(onClick = { if (onSettingsPage) chosenSettingsPage = null else onNavigateBack() }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
@@ -193,22 +203,27 @@ fun SettingsScreen(
                         containerColor = Color.White
                     )
                 )
-                SettingsIndexBar(
-                    query = settingsQuery,
-                    onQueryChange = { settingsQuery = it },
-                    groups = SETTINGS_GROUPS,
-                    onJump = { id -> groupPositions[id]?.let { y -> coroutineScope.launch { settingsScroll.scrollTo(y) } } }
-                )
+                SettingsFindField(query = settingsQuery, onQueryChange = { settingsQuery = it })
                 androidx.compose.material3.HorizontalDivider(thickness = 1.5.dp, color = Color.Black)
             }
         },
         containerColor = Color.White,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        Column(
+      Row(Modifier.fillMaxSize().padding(innerPadding)) {
+        if (wideSettings || settingsListOnly) {
+            SettingsPageList(
+                groups = SETTINGS_GROUPS,
+                selected = if (searchingSettings) null else settingsPage,
+                onOpen = { id -> chosenSettingsPage = id; settingsQuery = "" },
+                modifier = if (wideSettings) Modifier.width(240.dp).fillMaxSize() else Modifier.fillMaxSize()
+            )
+            if (wideSettings) Box(Modifier.width(1.5.dp).fillMaxSize().background(Color.Black))
+        }
+        if (!settingsListOnly) Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxSize()
-                .padding(innerPadding)
                 .padding(horizontal = 20.dp)
                 .verticalScroll(settingsScroll),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -235,12 +250,12 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsGroup("ai", "AI", "ai provider key model prompt title summary tags claude gemini chatgpt", settingsQuery, groupPositions) {
+            SettingsGroup("ai", "AI", "ai provider key model prompt title summary tags claude gemini chatgpt", settingsQuery, groupPositions, settingsPage) {
                 AiSettingsSection()
 
             }
 
-            SettingsGroup("notes", "Notes & export", "moc map of content obsidian wikilink frontmatter yaml tags default metadata date page source author preview export", settingsQuery, groupPositions) {
+            SettingsGroup("notes", "Notes & export", "moc map of content obsidian wikilink frontmatter yaml tags default metadata date page source author preview export", settingsQuery, groupPositions, settingsPage) {
                 // Section 1: MOC Configuration
                 Box(
                     modifier = Modifier
@@ -481,12 +496,12 @@ fun SettingsScreen(
 
             }
 
-            SettingsGroup("cite", "Citations", "citation style apa chicago mla harvard reference", settingsQuery, groupPositions) {
+            SettingsGroup("cite", "Citations", "citation style apa chicago mla harvard reference", settingsQuery, groupPositions, settingsPage) {
                 CitationSettingsSection()
 
             }
 
-            SettingsGroup("reading", "Reading", "view pages scroll columns page turn animation volume buttons page numbers printed", settingsQuery, groupPositions) {
+            SettingsGroup("reading", "Reading", "view pages scroll columns page turn animation volume buttons page numbers printed", settingsQuery, groupPositions, settingsPage) {
                 // Section 4: Reader Gestures & Hardware Buttons
                 Box(
                     modifier = Modifier
@@ -694,7 +709,7 @@ fun SettingsScreen(
 
             }
 
-            SettingsGroup("text", "Text & layout", "colours colour theme white black font size margins line spacing alignment paragraphs publisher styling", settingsQuery, groupPositions) {
+            SettingsGroup("text", "Text & layout", "colours colour theme white black font size margins line spacing alignment paragraphs publisher styling", settingsQuery, groupPositions, settingsPage) {
                 // Section: Default Reader Display & Colors
                 Box(
                     modifier = Modifier
@@ -936,7 +951,7 @@ fun SettingsScreen(
 
             }
 
-            SettingsGroup("library", "Library & screen", "library home continue reading card widget e-ink refresh ghosting", settingsQuery, groupPositions) {
+            SettingsGroup("library", "Library & screen", "library home continue reading card widget e-ink refresh ghosting", settingsQuery, groupPositions, settingsPage) {
                 // Section 3b: Library & Home Screen + Widgets
                 Box(
                     modifier = Modifier
@@ -1048,12 +1063,12 @@ fun SettingsScreen(
 
             }
 
-            SettingsGroup("dictation", "Dictation", "dictation microphone speech whisper offline voice", settingsQuery, groupPositions) {
+            SettingsGroup("dictation", "Dictation", "dictation microphone speech whisper offline voice", settingsQuery, groupPositions, settingsPage) {
                 DictationSettingsSection()
 
             }
 
-            SettingsGroup("sync", "Sync & web view", "folder sync syncthing vault web server browser computer phone tablet pair qr", settingsQuery, groupPositions) {
+            SettingsGroup("sync", "Sync & web view", "folder sync syncthing vault web server browser computer phone tablet pair qr", settingsQuery, groupPositions, settingsPage) {
                 FolderSyncSettingsSection()
 
                 WebServerSettingsSection()
@@ -1062,7 +1077,7 @@ fun SettingsScreen(
 
             }
 
-            SettingsGroup("storage", "Storage & backup", "storage folder readmark backup restore google drive encryption", settingsQuery, groupPositions) {
+            SettingsGroup("storage", "Storage & backup", "storage folder readmark backup restore google drive encryption", settingsQuery, groupPositions, settingsPage) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1292,10 +1307,11 @@ fun SettingsScreen(
             }
 
 
-            UninstallSettingsSection()
+            if (!searchingSettings && settingsPage == "storage") UninstallSettingsSection()
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+      }
     }
 }
 
@@ -1338,48 +1354,51 @@ private val SETTINGS_GROUPS = listOf(
     "sync" to "Sync & web view", "storage" to "Storage & backup"
 )
 
-/** "Find a setting" and the index of groups: a strip of square tabs; a tab jumps to its group (no scroll animation, for e-ink). */
+/** "Find a setting": searches every page of Settings at once. */
 @Composable
-private fun SettingsIndexBar(query: String, onQueryChange: (String) -> Unit, groups: List<Pair<String, String>>, onJump: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Color.White)) {
-        Box(
-            Modifier
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .fillMaxWidth()
-                .height(44.dp)
-                .border(1.dp, Color.Black)
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (query.isEmpty()) Text("Find a setting", fontSize = 14.sp, color = Color(0xFF71717A))
-            androidx.compose.foundation.text.BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Color.Black),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.Black),
-                modifier = Modifier.fillMaxWidth().testTag("settings_find")
-            )
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .border(1.dp, Color.Black)
-                .horizontalScroll(rememberScrollState())
-        ) {
-            groups.forEachIndexed { i, (id, title) ->
-                if (i > 0) Box(Modifier.width(1.dp).height(44.dp).background(Color.Black))
-                Box(
-                    Modifier
-                        .height(44.dp)
-                        .clickable { onJump(id) }
-                        .padding(horizontal = 14.dp)
-                        .testTag("settings_tab_$id"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(title, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Black, maxLines = 1)
-                }
+private fun SettingsFindField(query: String, onQueryChange: (String) -> Unit) {
+    Box(
+        Modifier
+            .background(Color.White)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .fillMaxWidth()
+            .height(44.dp)
+            .border(1.dp, Color.Black)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (query.isEmpty()) Text("Find a setting", fontSize = 14.sp, color = Color(0xFF71717A))
+        androidx.compose.foundation.text.BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Color.Black),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.Black),
+            modifier = Modifier.fillMaxWidth().testTag("settings_find")
+        )
+    }
+}
+
+/** The pages of Settings: a sidebar on wide screens, the first screen on narrow ones. The open page is inverted (no animation, for e-ink). */
+@Composable
+private fun SettingsPageList(groups: List<Pair<String, String>>, selected: String?, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.background(Color.White).verticalScroll(rememberScrollState())) {
+        groups.forEach { (id, title) ->
+            val on = id == selected
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(if (on) Color.Black else Color.White)
+                    .clickable { onOpen(id) }
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                    .testTag("settings_tab_$id"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    color = if (on) Color.White else Color.Black, maxLines = 1, modifier = Modifier.weight(1f))
+                Text("›", fontSize = 18.sp, color = if (on) Color.White else Color.Black)
             }
+            androidx.compose.material3.HorizontalDivider(thickness = 1.dp, color = Color(0xFFE4E4E7))
         }
     }
 }
@@ -1395,9 +1414,11 @@ private fun SettingsGroup(
     keywords: String,
     query: String,
     positions: MutableMap<String, Int>,
+    page: String?,
     content: @Composable () -> Unit
 ) {
     val q = query.trim().lowercase()
+    if (q.isEmpty() && page != id) return
     if (q.isNotEmpty() && q.split(' ').filter { it.isNotBlank() }.any { w -> !title.lowercase().contains(w) && !keywords.contains(w) }) return
     Column(
         Modifier
