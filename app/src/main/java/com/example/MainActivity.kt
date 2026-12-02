@@ -661,6 +661,12 @@ fun ReadMarkApp(
                 showAddDialog = false
                 onClearSharedRequest()
             },
+            onSavedDirectly = { doc, message, openImmediately ->
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                showAddDialog = false
+                onClearSharedRequest()
+                if (openImmediately) viewModel.openDocument(doc)
+            },
             onAddDocument = { title, author, category, fileType, filePath, coverName, totalPages, coverUri, openImmediately ->
                 viewModel.addDocument(
                     title = title,

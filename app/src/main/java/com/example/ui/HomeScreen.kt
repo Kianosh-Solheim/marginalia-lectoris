@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -420,6 +421,51 @@ fun HomeScreen(
                 )
 
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Newspaper, contentDescription = null, tint = Color.Black) },
+                    label = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Dispatches", fontWeight = if (currentSection == AppNavSection.DISPATCHES) FontWeight.Bold else FontWeight.Medium)
+                            val count = recentDocuments.count { com.example.reader.Dispatches.isDispatch(it) }
+                            Surface(
+                                color = Color.White,
+                                shape = RoundedCornerShape(4.dp),
+                                border = BorderStroke(1.dp, Color.Black)
+                            ) {
+                                Text(
+                                    text = "$count",
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    },
+                    selected = currentSection == AppNavSection.DISPATCHES,
+                    onClick = {
+                        onSelectSection(AppNavSection.DISPATCHES)
+                        coroutineScope.launch { drawerState.close() }
+                    },
+                    shape = RoundedCornerShape(0.dp),
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = Color(0xFFF4F4F5),
+                        selectedTextColor = Color.Black,
+                        selectedIconColor = Color.Black,
+                        unselectedContainerColor = Color.White,
+                        unselectedTextColor = Color.Black
+                    ),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .border(if (currentSection == AppNavSection.DISPATCHES) 1.5.dp else 1.dp, Color.Black)
+                        .testTag("drawer_dispatches_item")
+                )
+
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Default.FormatQuote, contentDescription = null, tint = KaleidoAmberInk) },
                     label = { Text("Highlights & Notes", fontWeight = FontWeight.Medium) },
                     selected = false,
@@ -752,7 +798,14 @@ fun HomeScreen(
             },
             containerColor = Color.White
         ) { innerPadding ->
-            BoxWithConstraints(
+            if (currentSection == AppNavSection.DISPATCHES) DispatchesPane(
+                modifier = Modifier.padding(innerPadding),
+                documents = documents,
+                highlightCounts = highlightCountsByDocId,
+                onOpenDocument = onOpenDocument,
+                onAddDocumentClick = onAddDocumentClick,
+                onDeleteDocument = onDeleteDocument
+            ) else BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -1504,7 +1557,7 @@ fun ContinueReadingBannerCard(
                     border = BorderStroke(1.dp, Color.Black)
                 ) {
                     Text(
-                        text = "${if (isArticle) "ARTICLE" else "BOOK"} · $badgeLabel",
+                        text = "${if (isArticle) "ARTICLE" else if (com.example.reader.Dispatches.isDispatch(document)) "DISPATCH" else "BOOK"} · $badgeLabel",
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 9.sp,

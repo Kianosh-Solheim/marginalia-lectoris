@@ -84,6 +84,20 @@ main { max-width: 1280px; margin: 0 auto; padding: 18px 20px 80px; }
 .list .li img, .list .li .ph { width: 44px; height: 62px; object-fit: cover; border: 1px solid var(--ink); background: var(--wash); display: block; }
 .list .li .t { font-family: var(--serif); font-weight: 700; }
 .empty { border: 1.5px dashed var(--ink); padding: 48px 24px; text-align: center; }
+/* Dispatches: a ruled column, like a paper's news in brief */
+.dispatch-intro { border-bottom: 2px solid var(--ink); margin-bottom: 0; padding-bottom: 8px; max-width: 760px; }
+.dispatch-intro h2 { font-family: var(--serif); font-size: 30px; margin: 4px 0 2px; }
+.dispatch-intro p { margin: 0; font-size: 14px; }
+.dispatches { max-width: 760px; margin-bottom: 40px; }
+.dispatch { border-bottom: 1px solid var(--ink); padding: 14px 2px 10px; cursor: pointer; }
+.dispatch:hover { background: var(--wash); }
+.dispatch .kicker { font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--grey); }
+.dispatch h3 { font-family: var(--serif); font-size: 21px; line-height: 1.25; margin: 3px 0 2px; }
+.dispatch .by { font-size: 13px; color: var(--grey); }
+.dispatch .foot { display: flex; align-items: center; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
+.dispatch .foot .spacer { flex: 1; }
+.dispatch .status { font-size: 13px; font-style: italic; }
+.dispatch .status.kept { font-style: normal; font-weight: 600; }
 .empty h2 { font-family: var(--serif); margin: 0 0 6px; }
 
 /* ---------- book page */

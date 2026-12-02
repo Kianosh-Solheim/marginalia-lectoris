@@ -154,7 +154,7 @@ object FolderSync {
 
     private fun folderOf(d: DocumentEntity): File? {
         val dir = File(d.filePath).parentFile ?: return null
-        if (!dir.isDirectory || dir.name == "Books" || dir.name == "Articles") return null
+        if (!dir.isDirectory || com.example.data.StorageManager.isShelfFolderName(dir.name)) return null
         return dir
     }
 
@@ -331,7 +331,7 @@ object FolderSync {
 
         val cat = merged["category"].orEmpty()
         if (cat != ours["category"].orEmpty() && cat.isNotBlank()) {
-            doc = ops.changeCategory(doc, if (cat.startsWith("art", true)) "ARTICLE" else "BOOK")
+            doc = ops.changeCategory(doc, if (cat.startsWith("art", true)) "ARTICLE" else if (cat.startsWith("dis", true)) "DISPATCH" else "BOOK")
         }
         val title = merged["book-title"].orEmpty().ifBlank { doc.title }
         val authors = splitList(merged["authors"].orEmpty()).joinToString("; ")
@@ -490,7 +490,7 @@ object FolderSync {
             out["book-title"] = d.title
             out["authors"] = MarkdownExporter.parseAuthorNamesList(d.author).joinToString("; ")
             out["tags"] = NoteSuggestionEngine.parseTagsList(d.tags).filter { !isDefaultTag(it, s) }.joinToString(", ")
-            out["category"] = if (d.category.equals("ARTICLE", true)) "article" else "book"
+            out["category"] = if (d.category.equals("ARTICLE", true)) "article" else if (d.category.equals("DISPATCH", true)) "dispatch" else "book"
             out["type"] = rec.entryType
             BibField.entries.filter { it.bibtexKey.isNotBlank() && it != BibField.TITLE }.forEach { f ->
                 out["bib:" + f.name] = frontMatterValue(f, d, rec)

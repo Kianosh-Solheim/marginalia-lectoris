@@ -37,7 +37,7 @@ object ItemFiles {
     suspend fun folderOf(ctx: Context, d: DocumentEntity): File {
         val main = File(d.filePath)
         val parent = main.parentFile
-        if (isFileItem(d) && parent != null && parent.name != "Books" && parent.name != "Articles") return parent
+        if (isFileItem(d) && parent != null && !com.example.data.StorageManager.isShelfFolderName(parent.name)) return parent
         val s = AppDatabase.getInstance(ctx).settingsDao().getSettingsSnapshot()
         return StorageManager.getDocumentFolder(ctx, d.category, d.title, s?.customStoragePath.orEmpty(), s?.storageLocationType ?: "DOCUMENTS")
     }
@@ -251,7 +251,7 @@ object ItemFiles {
     /** Has the item more than one readable file? */
     fun hasOtherReadable(d: DocumentEntity): Boolean {
         val dir = File(d.filePath).parentFile ?: return false
-        if (dir.name == "Books" || dir.name == "Articles") return false
+        if (com.example.data.StorageManager.isShelfFolderName(dir.name)) return false
         return (dir.listFiles()?.count { it.isFile && it.extension.lowercase() in readable && !it.name.startsWith(".") } ?: 0) > 1
     }
 

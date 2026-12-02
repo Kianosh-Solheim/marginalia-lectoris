@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,7 +91,9 @@ fun AddDocumentDialog(
     initialSharedUri: Uri? = null,
     initialSharedText: String? = null,
     onDismiss: () -> Unit,
-    onAddDocument: (title: String, author: String, category: String, fileType: String, filePath: String, coverName: String?, totalPages: Int, coverUri: String?, openImmediately: Boolean) -> Unit
+    onAddDocument: (title: String, author: String, category: String, fileType: String, filePath: String, coverName: String?, totalPages: Int, coverUri: String?, openImmediately: Boolean) -> Unit,
+    /** The dialog saved the item itself (a page snapshot for Dispatches): [message] is what to tell the user. */
+    onSavedDirectly: (document: com.example.data.local.DocumentEntity, message: String, openImmediately: Boolean) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val isSharedImport = initialSharedUri != null || !initialSharedText.isNullOrBlank()
@@ -109,6 +112,8 @@ fun AddDocumentDialog(
     var fileLoadErrorMessage by remember { mutableStateOf<String?>(null) }
     var validationMessage by remember { mutableStateOf<String?>(null) }
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    // A link shared from a browser: a snapshot of the page is saved (for Dispatches, or as an article or book).
+    val sharedLink = remember(initialSharedText) { com.example.reader.Dispatches.linkIn(initialSharedText) }
 
     val simulateChosenFile: (String) -> Unit = { format ->
         validationMessage = null
@@ -438,7 +443,7 @@ fun AddDocumentDialog(
                             }
                             if (targetInResolved.exists() && targetInResolved.length() > 0L) {
                                 finalStagedFile = targetInResolved
-                                if (oldInitialFolder.name != "Books" && oldInitialFolder.name != "Articles") {
+                                if (!com.example.data.StorageManager.isShelfFolderName(oldInitialFolder.name)) {
                                     oldInitialFolder.deleteRecursively()
                                 }
                             }
@@ -471,6 +476,9 @@ fun AddDocumentDialog(
     LaunchedEffect(initialSharedUri, initialSharedText) {
         if (initialSharedUri != null) {
             processSelectedUri(initialSharedUri)
+        } else if (sharedLink != null) {
+            selectedCategory = DocumentCategory.DISPATCH
+            detectedFileType = "EPUB"
         } else if (!initialSharedText.isNullOrBlank()) {
             selectedCategory = DocumentCategory.ARTICLE
             detectedFileType = "TXT"
@@ -494,10 +502,53 @@ fun AddDocumentDialog(
     }
 
     val hasChosenFileOrText = selectedFilePath != null || articleTextContent.isNotBlank()
-    val isReady = !isProcessingFile && !isSavingDocument && hasChosenFileOrText && title.isNotBlank()
+    val linkMode = sharedLink != null && selectedFilePath == null
+    val isReady = !isProcessingFile && !isSavingDocument && hasChosenFileOrText && (title.isNotBlank() || linkMode)
+
+    // Saved by the dialog itself: a shared link's page snapshot, or an HTML file for Dispatches (made into a clean EPUB).
+    val saveSnapshot = { openImmediately: Boolean ->
+        isSavingDocument = true
+        validationMessage = null
+        val category = selectedCategory.name
+        val stagedPath = selectedFilePath
+        val stagedName = selectedFileName
+        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val (doc, message) = if (stagedPath == null && sharedLink != null) {
+                    val saved = com.example.reader.Dispatches.saveLink(context, sharedLink, initialSharedText, category)
+                    saved.document to (if (saved.thin) "Saved “${saved.document.title}”, but only ${saved.wordCount} words could be read: the page may be behind a paywall. Saving it with SingleFile and sharing the file works better."
+                        else if (category == "DISPATCH") "Saved to Dispatches: “${saved.document.title}”" else "Saved “${saved.document.title}”")
+                } else {
+                    val staged = File(stagedPath!!)
+                    val ops = com.example.server.LibraryOps(context)
+                    val doc = com.example.server.LibraryImporter.import(context, ops, staged, stagedName ?: staged.name, category)
+                    // The file was first copied into a folder of its own; the EPUB replaces it.
+                    if (staged.absolutePath != File(doc.filePath).absolutePath) staged.delete()
+                    staged.parentFile?.takeIf { !StorageManager.isShelfFolderName(it.name) && it.absolutePath != File(doc.filePath).parentFile?.absolutePath }
+                        ?.deleteRecursively()
+                    doc to "Saved to Dispatches: “${doc.title}”"
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    isSavingDocument = false
+                    onSavedDirectly(doc, message, openImmediately)
+                }
+            } catch (e: Throwable) {
+                e.printStackTrace()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    isSavingDocument = false
+                    validationMessage = "Could not save the page: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+        Unit
+    }
 
     val completeSaveAction = { openImmediately: Boolean ->
-        if (isProcessingFile || isSavingDocument) {
+        if (!isProcessingFile && !isSavingDocument && (linkMode ||
+                (selectedCategory == DocumentCategory.DISPATCH && selectedFilePath != null && detectedFileType == "HTML"))
+        ) {
+            saveSnapshot(openImmediately)
+        } else if (isProcessingFile || isSavingDocument) {
             validationMessage = "Please wait while the file finishes loading."
         } else if (!hasChosenFileOrText && title.isBlank()) {
             validationMessage = "Choose a file and enter a title before adding to files."
@@ -580,7 +631,7 @@ fun AddDocumentDialog(
                                     }
                                 }
                             }
-                            if (oldParentFolder != null && oldParentFolder.name != "Books" && oldParentFolder.name != "Articles") {
+                            if (oldParentFolder != null && !com.example.data.StorageManager.isShelfFolderName(oldParentFolder.name)) {
                                 oldParentFolder.deleteRecursively()
                             }
                         } catch (_: Throwable) {}
@@ -681,7 +732,7 @@ fun AddDocumentDialog(
                 // Book or Article joined segmented control
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Is this document a Book or an Article?",
+                        text = "Is this a Book, an Article, or a Dispatch?",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.Black
@@ -715,11 +766,54 @@ fun AddDocumentDialog(
                             modifier = Modifier.weight(1f),
                             onClick = { selectedCategory = DocumentCategory.ARTICLE }
                         )
+
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .height(46.dp)
+                                .background(Color.Black)
+                        )
+
+                        SegmentedCategoryOption(
+                            category = DocumentCategory.DISPATCH,
+                            icon = Icons.Default.Newspaper,
+                            isSelected = selectedCategory == DocumentCategory.DISPATCH,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedCategory = DocumentCategory.DISPATCH }
+                        )
+                    }
+                    if (selectedCategory == DocumentCategory.DISPATCH) {
+                        Text(
+                            text = "Dispatches is a reading inbox: the item is deleted after ${com.example.reader.Dispatches.LIFETIME_DAYS} days, " +
+                                "unless you take notes in it, then it moves to Articles with its saved copy. A web page is saved as a clean copy of the article.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF3F3F46)
+                        )
+                    }
+                }
+
+                if (linkMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(2.dp, Color.Black, RectangleShape)
+                            .padding(14.dp)
+                            .testTag("shared_link_card"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("LINK", style = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = Color.Black))
+                        Text(sharedLink!!, style = MaterialTheme.typography.bodySmall, color = Color.Black, maxLines = 3)
+                        Text(
+                            if (isSavingDocument) "Fetching the page and saving a copy…"
+                            else "A copy of the page is saved: its headline, text and pictures, without menus and ads. Title and author are read from the page.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF3F3F46)
+                        )
                     }
                 }
 
                 // File picker row with text + format badges row (EPUB, PDF, DAISY, MD, HTML, plus plain TXT)
-                Box(
+                if (!linkMode) Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(2.dp, Color.Black, RectangleShape)
@@ -832,7 +926,7 @@ fun AddDocumentDialog(
                 }
 
                 // Title input: square 2px input with small monospaced label above
-                SquareInkTextField(
+                if (!linkMode) SquareInkTextField(
                     label = "TITLE (SOURCE DOCUMENT)",
                     value = title,
                     onValueChange = {
@@ -846,7 +940,7 @@ fun AddDocumentDialog(
                 )
 
                 // Author input: square 2px input with small monospaced label above and author hint beneath
-                SquareInkTextField(
+                if (!linkMode) SquareInkTextField(
                     label = "AUTHOR(S)",
                     value = author,
                     onValueChange = { author = it },
@@ -958,7 +1052,7 @@ fun AddDocumentDialog(
                         Text(
                             text = when {
                                 isProcessingFile -> "Loading…"
-                                isSavingDocument -> "Opening…"
+                                isSavingDocument -> if (linkMode) "Saving…" else "Opening…"
                                 isSharedImport -> "Save to Marginalia Lectoris"
                                 else -> "Add to files"
                             },
