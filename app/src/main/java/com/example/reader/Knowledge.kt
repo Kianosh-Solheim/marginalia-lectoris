@@ -375,6 +375,45 @@ views:
         return made
     }
 
+    /**
+     * [raw] (a list of names as stored: "A; B", "Last, First") with the person called [old] (or one
+     * of [aliases]) renamed to [new]. Returns null when the person is not in it.
+     */
+    fun replaceName(raw: String, old: String, aliases: List<String>, new: String): String? {
+        if (raw.isBlank()) return null
+        val forms = (listOf(old) + aliases).filter { it.isNotBlank() }.flatMap { n ->
+            val (f, m, l) = splitName(n)
+            listOf(n, listOf(l, listOf(f, m).filter { it.isNotBlank() }.joinToString(" ")).filter { it.isNotBlank() }.joinToString(", "))
+        }.filter { it.isNotBlank() }.distinct().sortedByDescending { it.length }
+        for (form in forms) {
+            val re = Regex("(?<![\\p{L}])" + Regex.escape(form) + "(?![\\p{L}])", RegexOption.IGNORE_CASE)
+            if (re.containsMatchIn(raw)) return re.replace(raw, Regex.escapeReplacement(new))
+        }
+        return null
+    }
+
+    /** [[old]] and [[old|shown]] in a text → [[new]] / [[new|shown]]. Returns null when there is none. */
+    fun relink(text: String, olds: List<String>, new: String): String? {
+        if (!text.contains("[[")) return null
+        val keys = olds.map { key(it) }.toSet()
+        var changed = false
+        val out = Regex("\\[\\[([^\\[\\]|#]+)((?:#[^\\[\\]|]*)?)(\\|[^\\[\\]]+)?\\]\\]").replace(text) { m ->
+            if (key(m.groupValues[1]) in keys) { changed = true; "[[" + new + m.groupValues[2] + m.groupValues[3] + "]]" } else m.value
+        }
+        return if (changed) out else null
+    }
+
+    /** Every note's writing with links to [olds] pointed at [new]. Returns how many files changed. */
+    fun relinkAll(root: File, olds: List<String>, new: String, dryRun: Boolean): Int {
+        var n = 0
+        list(root).forEach { e ->
+            val w = relink(e.writing, olds, new) ?: return@forEach
+            n++
+            if (!dryRun) write(root, Entry(e.kind, e.name, e.fields, w, e.tail, e.modified))
+        }
+        return n
+    }
+
     // ------------------------------------------------------------------------------ photos
 
     fun photoFile(root: File, e: Entry): File? {

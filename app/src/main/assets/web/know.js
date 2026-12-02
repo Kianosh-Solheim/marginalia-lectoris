@@ -180,8 +180,25 @@ function editDetailsDialog(e, done) {
       fields.aliases = aliases.value.split(/[;\n]/).map(x => x.trim()).filter(Boolean);
       fields.tags = tags.value.split(/[,;\n]/).map(x => x.trim().replace(/^#/, '')).filter(Boolean);
       if (photo && photo.value.trim()) fields.photo = photo.value.trim();
+      const newName = title.value.trim();
       try {
-        const r = await api(kPath(e), { method: 'PUT', json: { title: title.value.trim() !== e.name ? title.value.trim() : '', fields } });
+        if (e.kind === 'person' && newName && newName !== e.name) {
+          // A person is renamed everywhere: ask first, saying what will change.
+          const pv = await api(kPath(e) + '/rename', { method: 'POST', json: { to: newName, dryRun: true } });
+          if (pv.clash) { toast(`There is already a person called “${pv.to}”`, 4000); return; }
+          renameConfirm(pv, async () => {
+            try {
+              const r = await api(kPath(e) + '/rename', { method: 'POST', json: { to: newName } });
+              const after = r.entry || e;
+              fields.aliases = [...new Set(fields.aliases.concat(kList(after, 'aliases')))];
+              await api(kPath(after), { method: 'PUT', json: { fields } });
+              await vaultReloadKnow(); if (typeof vaultReload === 'function' && vault) await vaultReload();
+              close(); toast(`Renamed to ${r.to} everywhere`, 2600); vaultGo(kHref(after)); done && done(after);
+            } catch (err) { fail(err); }
+          });
+          return;
+        }
+        const r = await api(kPath(e), { method: 'PUT', json: { title: newName !== e.name ? newName : '', fields } });
         if (r.name !== e.name) { await vaultReloadKnow(); } else knowReplace(r);
         close(); toast('Saved'); done && done(r);
       } catch (err) { fail(err); }
@@ -193,8 +210,26 @@ function editDetailsDialog(e, done) {
       photo ? h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Photo from the web'), photo) : null,
       e.kind !== 'note' ? h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Aliases (separate with ;)'), aliases) : null,
       h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Tags'), tags)),
-      e.kind === 'person' ? h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Renaming a person who is an author: the books’ notes keep linking to the name in the book’s details, so the new name is best added there too, or the old one kept as an alias.') : null,
+      e.kind === 'person' ? h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Changing the name renames the person everywhere: you are asked to confirm first.') : null,
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn fill', onclick: save }, 'Save')));
+  });
+}
+
+/** "Are you sure?" before a person is renamed everywhere, with what will change. */
+function renameConfirm(pv, onOk) {
+  const n = (k, one, many) => `${pv[k]} ${pv[k] === 1 ? one : many}`;
+  const parts = [
+    pv.books ? n('books', 'book or article (author, editor or translator)', 'books and articles (author, editor or translator)') : null,
+    pv.notes ? n('notes', 'note that links to them', 'notes that link to them') : null,
+    pv.entries ? n('entries', 'person, concept or freehand note that links to them', 'person, concept and freehand notes that link to them') : null,
+    pv.passages ? n('passages', 'passage added to them', 'passages added to them') : null].filter(Boolean);
+  modal((box, close) => {
+    put(box, h('h2', null, 'Rename everywhere?'),
+      h('p', null, 'You are about to rename ', h('b', null, pv.from), ' to ', h('b', null, pv.to), ' across everything:'),
+      put(h('ul', null), [h('li', null, 'their note (Authors/' + pv.to + '.md)')].concat(parts.map(x => h('li', null, x)))),
+      pv.bookTitles && pv.bookTitles.length ? h('p', { class: 'muted', style: { fontSize: '13px' } }, 'Books: ' + pv.bookTitles.join(' · ') + (pv.books > pv.bookTitles.length ? ' …' : '')) : null,
+      h('p', { class: 'muted', style: { fontSize: '13px' } }, `The book and note files are rewritten with the new name, so Obsidian follows. “${pv.from}” is kept as an alias. Are you sure you want to do this?`),
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn fill', onclick: () => { close(); onOk(); } }, 'Yes, rename everywhere')));
   });
 }
 

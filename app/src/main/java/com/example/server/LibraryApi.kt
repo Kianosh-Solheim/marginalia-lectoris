@@ -873,6 +873,48 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                         val writing = if (b.has("writing")) b.optString("writing") else null
                         return entryJson(Knowledge.update(root, kind, name, title, Knowledge.fieldsFrom(b.optJSONObject("fields")), writing, links))
                     }
+                    // Renames a person everywhere: the note, the books and articles that name them (author,
+                    // editor, translator), [[links]] in notes and in other person/concept/freehand notes, and
+                    // the passages linked to them. dryRun: only counts what would change.
+                    kind == Knowledge.Kind.PERSON && rest == listOf("rename") && m == "POST" -> {
+                        val b = JSONObject(req.bodyText())
+                        val to = Knowledge.fileName(b.optString("to").trim()); require(to.isNotBlank()) { "Write the new name." }
+                        val dry = b.optBoolean("dryRun", false)
+                        val e = Knowledge.read(root, kind, name) ?: throw NoSuchElementException("No such person.")
+                        val olds = e.names()
+                        val docs = db.documentDao().getAllDocumentsSnapshot()
+                        // (document, new author or null, changed editor/translator fields)
+                        val docHits = ArrayList<Triple<DocumentEntity, String?, List<Pair<BibField, String>>>>()
+                        docs.forEach { d ->
+                            val newAuthor = Knowledge.replaceName(d.author, e.name, e.list("aliases"), to)
+                            val rec = BibStore.get(d.id)
+                            val bibChanges = listOf(BibField.EDITOR, BibField.TRANSLATOR).mapNotNull { f -> Knowledge.replaceName(rec[f], e.name, e.list("aliases"), to)?.let { f to it } }
+                            if (newAuthor != null || bibChanges.isNotEmpty()) docHits += Triple(d, newAuthor, bibChanges)
+                        }
+                        val hls = db.highlightDao().getAllHighlights().first()
+                        val noteHits = hls.mapNotNull { h -> Knowledge.relink(h.userNotes, olds, to)?.let { h to it } }
+                        val passages = hls.count { h -> links.of(KnowledgeLinks.keyOf(h.uuid, h.id)).first.any { x -> olds.any { Knowledge.key(it) == Knowledge.key(x) } } }
+                        val entryHits = Knowledge.relinkAll(root, olds, to, dryRun = true)
+                        val clash = to != e.name && Knowledge.file(root, kind, to).exists() && !to.equals(e.name, true)
+                        val out = JSONObject().put("from", e.name).put("to", to).put("books", docHits.size).put("bookTitles", JSONArray(docHits.take(12).map { it.first.title }))
+                            .put("notes", noteHits.size).put("entries", entryHits).put("passages", passages).put("clash", clash)
+                        if (dry) return HttpResponse.json(out.toString())
+                        require(!clash) { "There is already a person note called “$to”." }
+                        // The note first (the old name kept as an alias, so books imported later under it still find
+                        // this person, and the folder sync does not make a new note for the old name meanwhile).
+                        val aliases = (e.list("aliases") + e.name).filter { Knowledge.key(it) != Knowledge.key(to) }.distinctBy { Knowledge.key(it) }
+                        val r = Knowledge.update(root, kind, e.name, to, mapOf("aliases" to aliases), null, links)
+                        docHits.forEach { (d, newAuthor, bibChanges) ->
+                            if (bibChanges.isNotEmpty()) { var rec = BibStore.get(d.id); bibChanges.forEach { (f, v) -> rec = rec.with(f, v) }; BibStore.put(d.id, rec) }
+                            if (newAuthor != null) {
+                                if (FolderBooks.isFolder(d)) FolderBooks.updateInfo(context, d.id, d.title, newAuthor, d.tags, d.summary)
+                                else ops.updateDocumentInfo(d, d.title, newAuthor, d.tags)
+                            }
+                        }
+                        noteHits.forEach { (h, text) -> db.highlightDao().updateHighlight(h.copy(userNotes = text, updatedAt = System.currentTimeMillis())) }
+                        Knowledge.relinkAll(root, olds, to, dryRun = false)
+                        return HttpResponse.json(out.put("entry", Knowledge.json(root, r)).toString())
+                    }
                     rest.isEmpty() && m == "DELETE" -> { Knowledge.delete(root, kind, name, links); return HttpResponse.json("{\"ok\":true}") }
                     rest == listOf("convert") && m == "POST" -> {
                         val b = JSONObject(req.bodyText())
