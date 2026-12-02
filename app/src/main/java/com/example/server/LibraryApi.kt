@@ -695,6 +695,12 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             .put("lastRead", d.lastReadTimestamp)
             .put("dateAdded", d.dateAdded)
             .put("expiresAt", if (com.example.reader.Dispatches.isDispatch(d)) com.example.reader.Dispatches.expiresAt(d) else 0L)
+            .apply {
+                if (com.example.reader.Dispatches.isDispatch(d)) {
+                    val p = com.example.reader.Dispatches.preview(d)
+                    put("photo", p.hasPhoto); put("kicker", p.kicker); put("excerpt", p.excerpt)
+                }
+            }
             .put("pinned", d.isPinnedToWidget)
             .put("fileName", f.name)
             .put("size", if (f.isFile) f.length() else 0L)
