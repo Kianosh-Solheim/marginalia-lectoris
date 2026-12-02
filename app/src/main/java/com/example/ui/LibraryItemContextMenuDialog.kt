@@ -244,7 +244,7 @@ fun LibraryItemContextMenuDialog(
 
                 // The big menu in the new look: groups of ruled tiles, each with its name and a line saying what it does.
                 val isArticle = document.category.equals("ARTICLE", ignoreCase = true)
-                val canBeVolume = !isArticle && !com.example.reader.FolderBooks.isFolder(document)
+                val canBeVolume = !isArticle && !com.example.reader.Dispatches.isDispatch(document) && !com.example.reader.FolderBooks.isFolder(document)
                 val isVolume = remember(document.id) { com.example.reader.EditedVolumes.isEditedVolume(context, document) }
                 var showRecordings by remember { mutableStateOf(false) }
                 val recChanges by com.example.reader.Recordings.changes.collectAsState()
@@ -266,7 +266,10 @@ fun LibraryItemContextMenuDialog(
                     MenuTile(Icons.Default.Description, if (isVolume) "Chapters & authors" else "Edited volume", if (isVolume) "Who wrote each chapter; cite or read one at a time" else "Give each chapter its own author", "context_menu_edited_volume") { onOpenChapters() }
                 ) else emptyList())
                 MenuGroup("Organise", listOfNotNull(
-                    MenuTile(Icons.Default.SwapHoriz, if (isArticle) "Move to Books" else "Move to Articles", "Now on the ${if (isArticle) "Articles" else "Books"} shelf", "context_menu_category") { onChangeCategory(if (isArticle) "BOOK" else "ARTICLE") },
+                    if (com.example.reader.Dispatches.isDispatch(document))
+                        MenuTile(Icons.Default.SwapHoriz, "Keep as an article", "Now in Dispatches (deleted after ${com.example.reader.Dispatches.LIFETIME_DAYS} days unless it has notes)", "context_menu_category") { onChangeCategory("ARTICLE") }
+                    else
+                        MenuTile(Icons.Default.SwapHoriz, if (isArticle) "Move to Books" else "Move to Articles", "Now on the ${if (isArticle) "Articles" else "Books"} shelf", "context_menu_category") { onChangeCategory(if (isArticle) "BOOK" else "ARTICLE") },
                     if (!com.example.reader.FolderBooks.isFolder(document))
                         MenuTile(Icons.Default.CreateNewFolder, "Add to a folder book…", "Make it a chapter of a book made of several files", "context_menu_add_to_folder") { onAddToFolderBook() }
                     else null,

@@ -79,7 +79,7 @@ object Recordings {
     /** The book's own folder when it has one, otherwise <library>/Recordings/<title>. */
     fun folderFor(context: Context, doc: DocumentEntity, settings: SettingsEntity): File {
         val parent = File(doc.filePath).parentFile
-        val own = parent != null && parent.isDirectory && parent.name != "Books" && parent.name != "Articles"
+        val own = parent != null && parent.isDirectory && !com.example.data.StorageManager.isShelfFolderName(parent.name)
         val base = if (own) parent!! else File(
             StorageManager.getRootDirectory(context, settings.customStoragePath, settings.storageLocationType),
             "Recordings/" + MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Untitled" })

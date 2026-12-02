@@ -97,7 +97,7 @@ function openPalette(opts) {
     ['Open in the other pane', 'Alt+Enter', () => paletteOpenTab('#/notes/n/' + n.id, true), 'Side by side'],
   ].filter(Boolean); };
   const actsOf = it => !it ? [] : it.doc ? bookActs(it.doc) : it.note ? noteActs(it.note) : [];
-  const bookItem = (d, s) => ({ title: d.title, kind: d.category === 'ARTICLE' ? 'Article' : 'Book', s, doc: d, more: abstractOf(d) });
+  const bookItem = (d, s) => ({ title: d.title, kind: catLabel(d), s, doc: d, more: abstractOf(d) });
   const noteItem = (n, s) => ({ title: n.title || 'Untitled', kind: 'Note', sub: n.documentTitle || '', note: n, s });
   const docHay = d => norm([d.title, d.author, d.displayAuthor, d.year, d.citekey, d.tags, abstractOf(d)].join(' '));
   // ---- what is searched: one tab each, ← → moves between them
@@ -204,7 +204,7 @@ function openPalette(opts) {
       items = out; if (fromTexts !== true) sel = 0; draw(); return;
     }
     if (scope === 'sources' || scope === 'books' || scope === 'articles') {
-      const docs = scope === 'sources' ? data.books : data.books.filter(d => (d.category === 'ARTICLE') === (scope === 'articles'));
+      const docs = scope === 'sources' ? data.books : data.books.filter(d => scope === 'articles' ? d.category === 'ARTICLE' : d.category !== 'ARTICLE' && d.category !== 'DISPATCH');
       if (!terms.length) docs.slice().sort((a, b) => (b.lastRead || 0) - (a.lastRead || 0)).slice(0, 100).forEach(d => out.push(bookItem(d, 0)));
       else push(docs.map(d => bookItem(d, score(docHay(d), d.title, terms))), 100);
       items = out; if (fromTexts !== true) sel = 0; draw(); return;

@@ -22,7 +22,7 @@ object LibraryImporter {
         val settings = ops.repository.getSettings()
         val customPath = settings.customStoragePath
         val storageType = settings.storageLocationType
-        val cat = if (category.equals("ARTICLE", true)) "ARTICLE" else "BOOK"
+        val cat = StorageManager.normalizeCategory(category)
 
         val header = ByteArray(8).also { b -> upload.inputStream().use { it.read(b) } }
         val isPdfMagic = header[0] == '%'.code.toByte() && header[1] == 'P'.code.toByte() && header[2] == 'D'.code.toByte() && header[3] == 'F'.code.toByte()
@@ -36,6 +36,11 @@ object LibraryImporter {
             ext == "html" || ext == "htm" || ext == "xhtml" -> "HTML"
             ext == "txt" -> "TXT"
             else -> throw IllegalArgumentException("“$originalName” is not a PDF, EPUB, DAISY, HTML, Markdown or text file.")
+        }
+        // A web page for Dispatches is kept as a clean EPUB of the article (readable and annotatable everywhere).
+        if (cat == com.example.reader.Dispatches.CATEGORY && fileType == "HTML") {
+            val epub = com.example.reader.Dispatches.htmlFileToEpub(context, upload, originalName)
+            return try { import(context, ops, epub, epub.name, cat) } finally { epub.parentFile?.deleteRecursively() }
         }
         val defaultExt = when (fileType) { "PDF" -> "pdf"; "ZIP_CANDIDATE" -> "zip"; "MD" -> "md"; "HTML" -> "html"; "TXT" -> "txt"; else -> "epub" }
         val fileName = if (originalName.contains('.')) originalName else "$originalName.$defaultExt"
@@ -136,7 +141,7 @@ object LibraryImporter {
                                 cover = moved.absolutePath
                             }
                         }
-                        if (oldFolder.name != "Books" && oldFolder.name != "Articles") oldFolder.deleteRecursively()
+                        if (!com.example.data.StorageManager.isShelfFolderName(oldFolder.name)) oldFolder.deleteRecursively()
                     }
                 }
             }

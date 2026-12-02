@@ -144,7 +144,7 @@ object Uninstall {
         if (root != null) {
             if (isInsideAppStorage(context, root)) root.deleteRecursively()
             else {
-                listOf("Books", "Articles", "Exports").forEach { File(root, it).deleteRecursively() }
+                listOf("Books", "Articles", "Dispatches", "Exports").forEach { File(root, it).deleteRecursively() }
                 if (root.listFiles().isNullOrEmpty()) root.delete()
             }
         }

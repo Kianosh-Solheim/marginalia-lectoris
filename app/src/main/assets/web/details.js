@@ -30,7 +30,7 @@ const dt = {
 function dtTypeLabel(d) {
   if (d.folder) return 'Folder book';
   const t = { book: 'Book', article: 'Journal article', incollection: 'Book section', inbook: 'Book section', phdthesis: 'Thesis', techreport: 'Report', misc: 'Other' }[d.entryType];
-  return t || (d.category === 'ARTICLE' ? 'Article' : 'Book');
+  return t || catLabel(d);
 }
 
 /** "Smith", "Smith and Jones", "Smith et al." — as Zotero shows creators. */
@@ -271,7 +271,8 @@ function drawPanel(panel, f, onSaved) {
   // Item type
   const typeSel = h('select', null, ...INFO_TYPES.map(([v, l]) => h('option', { value: v, selected: v === type }, l)));
   typeSel.addEventListener('change', () => saveBib({ _type: typeSel.value }).catch(fail));
-  const catSel = h('select', null, h('option', { value: 'BOOK', selected: f.category !== 'ARTICLE' }, 'Books'), h('option', { value: 'ARTICLE', selected: f.category === 'ARTICLE' }, 'Articles'));
+  const catSel = h('select', null, h('option', { value: 'BOOK', selected: f.category !== 'ARTICLE' && f.category !== 'DISPATCH' }, 'Books'), h('option', { value: 'ARTICLE', selected: f.category === 'ARTICLE' }, 'Articles'),
+    f.category === 'DISPATCH' ? h('option', { value: 'DISPATCH', selected: true }, 'Dispatches') : null);
   catSel.addEventListener('change', () => saveDoc({ category: catSel.value }).catch(fail));
 
   const authorLabel = f.folder ? 'Editor(s)' : 'Author(s)';

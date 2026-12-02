@@ -161,7 +161,7 @@ class LibraryOps(context: Context) {
             !document.fileType.equals("ZOTERO", true) &&
             oldFolderCanon != null &&
             !oldFolderCanon.equals(newFolderCanon, ignoreCase = true) &&
-            oldFolder.name != "Books" && oldFolder.name != "Articles"
+            !com.example.data.StorageManager.isShelfFolderName(oldFolder.name)
         ) {
             try {
                 val oldSourceFile = File(document.filePath)
@@ -449,7 +449,7 @@ class LibraryOps(context: Context) {
      * other shelf's folder and the item's category changes. A folder book only changes category.
      */
     suspend fun changeCategory(document: DocumentEntity, category: String): DocumentEntity {
-        val cat = if (category.equals("ARTICLE", true)) "ARTICLE" else "BOOK"
+        val cat = StorageManager.normalizeCategory(category)
         if (document.category.equals(cat, true)) return document
         if (document.fileType.equals("FOLDER", true) || document.fileType.equals("ZOTERO", true)) {
             val updated = document.copy(category = cat)
@@ -462,7 +462,7 @@ class LibraryOps(context: Context) {
         val newFolder = StorageManager.getDocumentFolder(app, cat, document.title, settings.customStoragePath, settings.storageLocationType)
         var filePath = document.filePath
         var coverUri = document.coverUri
-        if (oldFolder != null && oldFolder.isDirectory && oldFolder.name != "Books" && oldFolder.name != "Articles" &&
+        if (oldFolder != null && oldFolder.isDirectory && !com.example.data.StorageManager.isShelfFolderName(oldFolder.name) &&
             runCatching { oldFolder.canonicalPath != newFolder.canonicalPath }.getOrDefault(true)
         ) {
             oldFolder.listFiles()?.forEach { f ->

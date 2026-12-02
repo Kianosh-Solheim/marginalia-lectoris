@@ -39,6 +39,7 @@ enum class AppNavSection(val title: String) {
     HOME("Home"),
     BOOKS("Books"),
     ARTICLES("Articles"),
+    DISPATCHES("Dispatches"),
     ALL_HIGHLIGHTS("All Highlights"),
     SETTINGS("PKM Settings")
 }
@@ -75,7 +76,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val filteredBySection = when (section) {
                 AppNavSection.BOOKS -> docs.filter { it.category == "BOOK" }
                 AppNavSection.ARTICLES -> docs.filter { it.category == "ARTICLE" }
-                else -> docs
+                AppNavSection.DISPATCHES -> docs.filter { com.example.reader.Dispatches.isDispatch(it) }
+                // The temporary inbox stays out of the library's own lists (it has its own place).
+                else -> docs.filter { !com.example.reader.Dispatches.isDispatch(it) }
             }
             if (normalizedQuery.isEmpty()) {
                 filteredBySection
@@ -189,6 +192,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             _loadedSettings.value = initialSettings
             isSettingsLoaded.value = true
             SampleContentProvider.populateInitialDataIfEmpty(application, database)
+            // Dispatches older than a week: kept as articles when they have notes, otherwise deleted.
+            com.example.reader.Dispatches.sweepThrottled(application)
         }
         viewModelScope.launch {
             repository.settingsFlow.collect { dbSettings ->
@@ -451,7 +456,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     /** Book ↔ article, moving its folder to the other shelf. */
     fun changeCategory(document: DocumentEntity, category: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val updated = com.example.server.LibraryOps(getApplication()).changeCategory(document, category)
+            val updated = if (com.example.reader.Dispatches.isDispatch(document) && category.equals("ARTICLE", true))
+                com.example.reader.Dispatches.keep(getApplication(), document)
+            else com.example.server.LibraryOps(getApplication()).changeCategory(document, category)
             if (_activeDocument.value?.id == document.id) _activeDocument.value = updated
         }
     }
@@ -493,7 +500,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 !document.fileType.equals("ZOTERO", true) &&
                 oldFolderCanon != null &&
                 !oldFolderCanon.equals(newFolderCanon, ignoreCase = true) &&
-                oldFolder.name != "Books" && oldFolder.name != "Articles"
+                !com.example.data.StorageManager.isShelfFolderName(oldFolder.name)
             ) {
                 try {
                     val oldSourceFile = File(document.filePath)

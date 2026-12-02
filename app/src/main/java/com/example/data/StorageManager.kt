@@ -83,6 +83,22 @@ object StorageManager {
         return File(root, "Articles").apply { mkdirs() }
     }
 
+    /** Readmark/Dispatches: the temporary reading inbox (see Dispatches). Made only when first used. */
+    fun getDispatchesDirectory(context: Context, customPath: String = "", storageType: String = "DOCUMENTS"): File {
+        val root = getRootDirectory(context, customPath, storageType)
+        return File(root, "Dispatches").apply { mkdirs() }
+    }
+
+    /** The shelf folders that hold one folder per item; never deleted or moved as if they were an item's folder. */
+    fun isShelfFolderName(name: String?): Boolean = name == "Books" || name == "Articles" || name == "Dispatches"
+
+    /** BOOK, ARTICLE or DISPATCH (anything else is a book, as before). */
+    fun normalizeCategory(category: String?): String = when {
+        category.equals("ARTICLE", true) || category.equals("Articles", true) -> "ARTICLE"
+        category.equals("DISPATCH", true) || category.equals("Dispatches", true) -> "DISPATCH"
+        else -> "BOOK"
+    }
+
     /**
      * Dedicated folder for an individual book or article:
      * Readmark/Books/[Title]/ or Readmark/Articles/[Title]/
@@ -94,10 +110,10 @@ object StorageManager {
         customPath: String = "",
         storageType: String = "DOCUMENTS"
     ): File {
-        val parent = if (category.equals("ARTICLE", ignoreCase = true) || category.equals("Articles", ignoreCase = true)) {
-            getArticlesDirectory(context, customPath, storageType)
-        } else {
-            getBooksDirectory(context, customPath, storageType)
+        val parent = when (normalizeCategory(category)) {
+            "ARTICLE" -> getArticlesDirectory(context, customPath, storageType)
+            "DISPATCH" -> getDispatchesDirectory(context, customPath, storageType)
+            else -> getBooksDirectory(context, customPath, storageType)
         }
         val cleanFolder = sanitizeName(documentTitle)
         return File(parent, cleanFolder).apply { mkdirs() }
@@ -557,8 +573,7 @@ object StorageManager {
             if (parentFolder != null && parentCanon != null &&
                 parentCanon.startsWith(rootCanon) &&
                 parentCanon != rootCanon &&
-                parentFolder.name != "Books" &&
-                parentFolder.name != "Articles" &&
+                !isShelfFolderName(parentFolder.name) &&
                 parentCanon !in remainingFolders &&
                 parentCanon !in remainingTitleFolders
             ) {
@@ -706,7 +721,7 @@ object StorageManager {
                 if (dupParent != null && dupParentCanon != null &&
                     primaryParentCanon != null &&
                     !dupParentCanon.equals(primaryParentCanon, ignoreCase = true) &&
-                    dupParent.name != "Books" && dupParent.name != "Articles"
+                    !com.example.data.StorageManager.isShelfFolderName(dupParent.name)
                 ) {
                     runCatching { dupParent.deleteRecursively() }
                 }
@@ -733,7 +748,7 @@ object StorageManager {
     ) {
         val documentDao = database.documentDao()
         val root = getRootDirectory(context, customPath, storageType)
-        val categories = listOf("Books" to "BOOK", "Articles" to "ARTICLE")
+        val categories = listOf("Books" to "BOOK", "Articles" to "ARTICLE", "Dispatches" to "DISPATCH")
 
         // First, heal any existing duplicate rows in Room DB and clean up their orphan folders
         try {

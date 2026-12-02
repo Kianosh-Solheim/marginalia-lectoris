@@ -370,7 +370,11 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             }
             what == "" && m == "PATCH" -> {
                 val b = JSONObject(req.bodyText())
-                val moved = if (b.has("category")) ops.changeCategory(doc, b.optString("category")) else doc
+                val moved = when {
+                    !b.has("category") -> doc
+                    com.example.reader.Dispatches.isDispatch(doc) && b.optString("category").equals("ARTICLE", true) -> com.example.reader.Dispatches.keep(context, doc)
+                    else -> ops.changeCategory(doc, b.optString("category"))
+                }
                 val updated = ops.updateDocumentInfo(
                     document = moved,
                     newTitle = b.optString("title", moved.title),
@@ -662,6 +666,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
     private fun isPdf(doc: DocumentEntity) = doc.fileType.equals("PDF", true) || doc.filePath.endsWith(".pdf", true)
 
     private suspend fun library(): JSONObject {
+        com.example.reader.Dispatches.sweepThrottled(context)
         val docs = db.documentDao().getAllDocumentsOrderedByLastReadSnapshot()
         val counts = db.highlightDao().getAllHighlights().first().groupingBy { it.documentId }.eachCount()
         return JSONObject()
@@ -689,6 +694,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             .put("progress", d.readingProgress.toDouble())
             .put("lastRead", d.lastReadTimestamp)
             .put("dateAdded", d.dateAdded)
+            .put("expiresAt", if (com.example.reader.Dispatches.isDispatch(d)) com.example.reader.Dispatches.expiresAt(d) else 0L)
             .put("pinned", d.isPinnedToWidget)
             .put("fileName", f.name)
             .put("size", if (f.isFile) f.length() else 0L)
@@ -2036,7 +2042,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             req.query["folder"]?.toLongOrNull()?.let { fid -> FolderBooks.addParts(context, fid, listOf(doc.id)) }
             // Looks like an item already in the library (another edition or format)? Offer to attach it there.
             val like = runCatching { com.example.reader.ItemFiles.lookalike(context, doc) }.getOrNull()
-            return HttpResponse.json(docJson(doc, 0).apply { if (like != null && req.query["folder"] == null) put("lookalike", JSONObject().put("id", like.id).put("title", like.title).put("fileType", like.fileType)) }.toString(), 201)
+            return HttpResponse.json(docJson(doc, 0).apply { if (like != null && req.query["folder"] == null && !com.example.reader.Dispatches.isDispatch(doc)) put("lookalike", JSONObject().put("id", like.id).put("title", like.title).put("fileType", like.fileType)) }.toString(), 201)
         } finally {
             tmp.delete()
         }

@@ -67,6 +67,14 @@ function norm(s) { return (s || '').toLowerCase().normalize('NFKD').replace(/[̀
 function isPdf(d) { const n = d.fileName || ''; if (/\.pdf$/i.test(n)) return true; if (/\.(epub|zip|html?|xhtml|txt|md|markdown)$/i.test(n)) return false; return (d.fileType || '').toUpperCase() === 'PDF'; }
 function isEpub(d) { const n = d.fileName || ''; if (/\.epub$/i.test(n)) return true; if (/\.(pdf|html?|xhtml|txt|md|markdown)$/i.test(n)) return false; return (d.fileType || '').toUpperCase() === 'EPUB'; }
 function canRead(d) { return isPdf(d) || isEpub(d); }
+/** Dispatches: the temporary reading inbox (deleted after a week unless it has notes, then kept as an article). */
+function isDispatch(d) { return d && d.category === 'DISPATCH'; }
+function catLabel(d) { return d.category === 'ARTICLE' ? 'Article' : isDispatch(d) ? 'Dispatch' : 'Book'; }
+function dispatchStatus(d) {
+  const left = Math.max(0, Math.ceil(((d.expiresAt || (d.dateAdded + 7 * 864e5)) - Date.now()) / 864e5));
+  const when = left === 0 ? 'today' : left === 1 ? 'in 1 day' : `in ${left} days`;
+  return d.highlights > 0 ? `${d.highlights} note${d.highlights === 1 ? '' : 's'} · moves to Articles ${when}` : `Deleted ${when}`;
+}
 
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
@@ -243,7 +251,7 @@ function route() {
   if (parts[0] === 'write' && parts[1]) { state.tab = 'writing'; return showWriter(decodeURIComponent(parts[1]), params); }
   if (parts[0] === 'presenter' && parts[1]) return showPresenter(decodeURIComponent(parts[1]), params);
   if (parts[0] === 'audience') return showAudience();
-  state.tab = ['books', 'articles'].includes(parts[0]) ? parts[0] : 'all';
+  state.tab = ['books', 'articles', 'dispatches'].includes(parts[0]) ? parts[0] : 'all';
   return showLibrary();
 }
 window.addEventListener('hashchange', route);
@@ -302,7 +310,7 @@ function themeButton() {
 function header() {
   // The main places first; the kinds of library item sit in a second row when you are in the library.
   const places = [['library', 'Library', '#/'], ['notes', 'Notes', '#/notes'], ['writing', 'Writing', '#/writing'], ['courses', 'Courses', '#/courses'], ['calendar', 'Calendar', '#/calendar'], ['matrix', 'Matrix', '#/matrix'], ['lexicon', 'Lexicon', '#/lexicon'], ['search', 'Search', '#/search']];
-  const shelves = [['all', 'Everything', '#/'], ['books', 'Books', '#/books'], ['articles', 'Articles', '#/articles'], ['presentations', 'Presentations', '#/presentations'], ['zotero', 'Zotero', '#/zotero']];
+  const shelves = [['all', 'Everything', '#/'], ['books', 'Books', '#/books'], ['articles', 'Articles', '#/articles'], ['dispatches', 'Dispatches', '#/dispatches'], ['presentations', 'Presentations', '#/presentations'], ['zotero', 'Zotero', '#/zotero']];
   const inLibrary = shelves.some(s => s[0] === state.tab);
   const place = inLibrary ? 'library' : state.tab;
   const search = h('input', { type: 'search', class: 'search', placeholder: state.tab === 'notes' ? 'Filter the notes…' : 'Filter by title, author, tag…', value: state.query });
@@ -812,7 +820,7 @@ function infoPanel(ctx) {
     const typeSel = h('select', { class: 'info-type' }, INFO_TYPES.map(([v, l]) => h('option', { value: v }, l)));
     typeSel.value = bib.entryType || (isArticle ? 'article' : 'book');
     typeSel.addEventListener('change', () => saveBib({ _type: typeSel.value }).catch(fail));
-    const shelf = h('div', { class: 'row', style: { gap: '4px' } }, [['BOOK', 'Book'], ['ARTICLE', 'Article']].map(([v, l]) =>
+    const shelf = h('div', { class: 'row', style: { gap: '4px' } }, [['BOOK', 'Book'], ['ARTICLE', 'Article']].concat(isDispatch(d) ? [['DISPATCH', 'Dispatch']] : []).map(([v, l]) =>
       h('button', { class: 'chip' + (d.category === v ? ' on' : ''), onclick: () => { if (d.category !== v) saveDoc({ category: v }).catch(fail); } }, l)));
     const rows = [h('div', { class: 'info-row' }, h('div', { class: 'info-lab' }, 'Item type'), h('div', { class: 'info-val' }, typeSel)),
       h('div', { class: 'info-row' }, h('div', { class: 'info-lab' }, 'Shelf'), h('div', { class: 'info-val' }, shelf))];
@@ -1036,6 +1044,7 @@ function docMenu(d, onChanged) {
   };
   const withFull = fn => async () => { try { fn(await fullDoc(d)); } catch (e) { fail(e); } };
   const other = d.category === 'ARTICLE' ? ['BOOK', 'Books'] : ['ARTICLE', 'Articles'];
+  if (isDispatch(d)) other[1] = 'Articles (keep it)';
   return [
     canRead(d) ? { label: d.progress > 0 ? 'Continue reading' : 'Read', fn: () => { location.hash = `#/read/${d.id}`; } } : null,
     { label: d.folder ? 'Open the folder book' : 'Open details', fn: () => { location.hash = `#/book/${d.id}`; } },
@@ -1672,8 +1681,10 @@ async function showLibrary() {
 
 function filteredDocs() {
   let docs = state.docs.slice();
-  if (state.tab === 'books') docs = docs.filter(d => d.category !== 'ARTICLE');
+  if (state.tab === 'books') docs = docs.filter(d => d.category !== 'ARTICLE' && !isDispatch(d));
   if (state.tab === 'articles') docs = docs.filter(d => d.category === 'ARTICLE');
+  if (state.tab === 'dispatches') docs = docs.filter(isDispatch);
+  if (state.tab === 'all' && !state.query.trim()) docs = docs.filter(d => !isDispatch(d));
   if (state.tag) docs = docs.filter(d => splitTags(d.tags).some(t => t.toLowerCase() === state.tag.toLowerCase()));
   if (state.hidePh) docs = docs.filter(d => !d.placeholder);
   const q = norm(state.query.trim().replace(/^#/, ''));
@@ -1926,6 +1937,7 @@ function renderShelf() {
   const mainEl = document.getElementById('main'); if (mainEl) mainEl.classList.toggle('wide', state.view === 'table');
   const toolbar = document.getElementById('toolbar'), tagbar = document.getElementById('tagbar');
   const docs = filteredDocs();
+  if (state.tab === 'dispatches') { renderDispatches(shelf, toolbar, tagbar, docs); return; }
 
   clear(toolbar).append(...[
     h('div', { class: 'label' }, `${docs.length} of ${state.docs.filter(d => !d.inFolder).length}`),
@@ -2046,14 +2058,14 @@ function renderBook(main, d) {
     coverButton(d),
     h('div', { class: 'facts', style: { flexDirection: 'column', gap: '4px' } },
       d.placeholder ? h('span', null, 'No file yet · from Zotero') : h('span', null, `${d.fileType} · ${fmtSize(d.size)}`),
-      d.placeholder ? h('span', null, d.category === 'ARTICLE' ? 'Article' : 'Book') : h('span', null, `${d.category === 'ARTICLE' ? 'Article' : 'Book'} · ${d.totalPages} ${isEpub(d) ? 'positions' : 'pages'}`),
+      d.placeholder ? h('span', null, catLabel(d)) : h('span', null, `${catLabel(d)} · ${d.totalPages} ${isEpub(d) ? 'positions' : 'pages'}`),
       h('span', null, `Added ${fmtDate(d.dateAdded)}`),
       d.placeholder ? null : h('span', null, `Last read ${fmtDate(d.lastRead)}`),
       d.search && d.search.state !== 'none' ? h('span', { title: 'Whether the text of this book can be searched yet' }, bookIndexText(d.search)) : null),
     bibFacts(d));
 
   const right = h('div', null,
-    h('div', { class: 'label' }, d.category === 'ARTICLE' ? 'Article' : 'Book', d.editedVolume ? ' · Edited volume' : '',
+    h('div', { class: 'label' }, catLabel(d), isDispatch(d) ? ' · ' + dispatchStatus(d) : '', d.editedVolume ? ' · Edited volume' : '',
       d.folderNav ? h('span', null, ' · Chapter ', d.folderNav.number, ' of ', h('a', { href: `#/book/${d.folderNav.id}` }, d.folderNav.title)) : null),
     h('h1', null, d.title),
     h('div', { class: 'by' }, d.displayAuthor || d.author || 'Unknown author'),
@@ -3118,7 +3130,7 @@ window.addEventListener('dragenter', e => {
   const onItem = state.currentDoc && !state.currentDoc.folder && !state.currentDoc.placeholder && document.querySelector('.book');
   document.querySelector('#drop .drop-title').textContent = image ? `Drop to make this the cover of “${state.currentDoc.title}”` : onItem ? `Drop to add the file to “${state.currentDoc.title}”` : state.uploadFolder ? `Drop to add chapters to “${state.uploadFolder.title}”` : 'Drop to add to the library';
   document.getElementById('drop').classList.toggle('thin', !!document.getElementById('shelf'));
-  document.getElementById('drop-sub').textContent = document.getElementById('shelf') ? 'Drop on a book to add the file to it (another edition, notes…), or anywhere else for a new item' : state.uploadFolder ? 'Each file becomes a chapter, in the order dropped' : `Adds as ${state.category === 'ARTICLE' ? 'articles' : 'books'} · PDF · EPUB · DAISY · HTML · Markdown · text`;
+  document.getElementById('drop-sub').textContent = document.getElementById('shelf') ? 'Drop on a book to add the file to it (another edition, notes…), or anywhere else for a new item' : state.uploadFolder ? 'Each file becomes a chapter, in the order dropped' : `Adds as ${state.tab === 'dispatches' || state.category === 'DISPATCH' ? 'dispatches' : state.category === 'ARTICLE' ? 'articles' : 'books'} · PDF · EPUB · DAISY · HTML · Markdown · text`;
   document.getElementById('drop').hidden = false;
 });
 /** The library card under the pointer (a file dropped there is added to that item). */
@@ -3182,8 +3194,9 @@ function uploadPanel() {
   if (!p.firstChild) {
     const cat = h('span', { class: 'row', style: { gap: '4px' } });
     const drawCat = () => clear(cat).append(
-      h('button', { class: 'chip' + (state.category !== 'ARTICLE' ? ' on' : ''), onclick: () => { state.category = 'BOOK'; localSet('ml.uploadCategory', 'BOOK'); drawCat(); } }, 'Book'),
-      h('button', { class: 'chip' + (state.category === 'ARTICLE' ? ' on' : ''), onclick: () => { state.category = 'ARTICLE'; localSet('ml.uploadCategory', 'ARTICLE'); drawCat(); } }, 'Article'));
+      h('button', { class: 'chip' + (state.category !== 'ARTICLE' && state.category !== 'DISPATCH' ? ' on' : ''), onclick: () => { state.category = 'BOOK'; localSet('ml.uploadCategory', 'BOOK'); drawCat(); } }, 'Book'),
+      h('button', { class: 'chip' + (state.category === 'ARTICLE' ? ' on' : ''), onclick: () => { state.category = 'ARTICLE'; localSet('ml.uploadCategory', 'ARTICLE'); drawCat(); } }, 'Article'),
+      h('button', { class: 'chip' + (state.category === 'DISPATCH' ? ' on' : ''), title: 'Dispatches: deleted after 7 days unless you take notes in it', onclick: () => { state.category = 'DISPATCH'; localSet('ml.uploadCategory', 'DISPATCH'); drawCat(); } }, 'Dispatch'));
     drawCat();
     p.append(h('div', { class: 'uh' }, 'Adding to the library', h('span', { class: 'spacer' }), cat,
       h('button', { class: 'btn quiet', style: { padding: '2px 6px', marginLeft: '4px' }, onclick: () => { if (!uploading) { clear(p); p.hidden = true; } } }, '×')),
@@ -3193,13 +3206,63 @@ function uploadPanel() {
   return document.getElementById('uplist');
 }
 
-function uploadFiles(files) {
+/**
+ * Dispatches, the temporary reading inbox: newest first, a ruled column like a paper's news in brief.
+ * Each item says when it goes; Keep moves it to Articles now, Delete removes it.
+ */
+function renderDispatches(shelf, toolbar, tagbar, docs) {
+  const file = h('input', { type: 'file', multiple: true, accept: '.html,.htm,.xhtml,.pdf,.epub', hidden: true });
+  file.addEventListener('change', () => { if (file.files.length) uploadFiles([...file.files], 'DISPATCH'); file.value = ''; });
+  clear(toolbar).append(
+    h('div', { class: 'label' }, `${docs.length} in Dispatches`),
+    h('div', { class: 'spacer' }),
+    h('button', { class: 'btn', title: 'Web pages (.html, e.g. saved with SingleFile), PDFs or EPUBs', onclick: () => file.click() }, '+ Add to Dispatches'), file);
+  clear(tagbar);
+  clear(shelf);
+  shelf.append(h('div', { class: 'dispatch-intro' },
+    h('h2', null, 'Dispatches'),
+    h('p', { class: 'muted' }, 'A reading inbox for news and other passing things. Each item is deleted after 7 days. If you take notes in it, it moves to Articles instead, and its saved copy stays with your notes. A web page is saved as a clean copy of the article: headline, text and pictures, without menus and ads.')));
+  if (!docs.length) {
+    shelf.append(h('div', { class: 'empty' }, h('h2', null, 'Nothing here yet'),
+      h('div', { class: 'muted' }, 'Drop an .html or .pdf file here, use “+ Add to Dispatches”, or share a page to the app on the tablet and choose Dispatch.')));
+    return;
+  }
+  const list = h('div', { class: 'dispatches' });
+  docs.slice().sort((a, b) => b.dateAdded - a.dateAdded).forEach(d => {
+    const open = () => { location.hash = canRead(d) ? `#/read/${d.id}` : `#/book/${d.id}`; };
+    let confirming = false;
+    const del = h('button', { class: 'btn quiet', onclick: async e => {
+      e.stopPropagation();
+      if (!confirming) { confirming = true; del.textContent = 'Delete for good?'; del.classList.add('fill'); return; }
+      try { await api(`doc/${d.id}`, { method: 'DELETE' }); toast('Deleted'); showLibrary(); } catch (err) { fail(err); }
+    } }, 'Delete');
+    const row = h('article', { class: 'dispatch', onclick: open },
+      h('div', { class: 'kicker' }, `${d.fileType} · saved ${new Date(d.dateAdded).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`),
+      h('h3', null, d.title),
+      (d.displayAuthor || d.author) && d.author !== 'Unknown Author' ? h('div', { class: 'by' }, d.displayAuthor || d.author) : null,
+      h('div', { class: 'foot' },
+        h('span', { class: 'status' + (d.highlights > 0 ? ' kept' : '') }, dispatchStatus(d)),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'btn quiet', onclick: e => { e.stopPropagation(); open(); } }, 'Read'),
+        h('button', { class: 'btn quiet', title: 'Move it to Articles now, for good', onclick: async e => {
+          e.stopPropagation();
+          try { await api(`doc/${d.id}`, { method: 'PATCH', json: { category: 'ARTICLE' } }); toast('Kept: now in Articles'); showLibrary(); } catch (err) { fail(err); }
+        } }, 'Keep'),
+        del));
+    onContext(row, () => docMenu(d, () => showLibrary()));
+    list.append(row);
+  });
+  shelf.append(list);
+}
+
+function uploadFiles(files, category) {
   const list = uploadPanel();
+  const cat = category || (state.tab === 'dispatches' ? 'DISPATCH' : state.category);
   files.forEach(f => {
     const bar = h('i'), status = h('div', { class: 's' }, 'Waiting · ' + fmtSize(f.size));
     const item = h('div', { class: 'ui' }, h('div', { class: 'n' }, f.name), h('div', { class: 'p' }, bar), status);
     list.prepend(item);
-    uploadQueue.push({ f, bar, status, folder: state.uploadFolder ? state.uploadFolder.id : null });
+    uploadQueue.push({ f, bar, status, category: cat, folder: state.uploadFolder ? state.uploadFolder.id : null });
   });
   pump();
 }
@@ -3209,7 +3272,7 @@ function pump() {
   uploading = true;
   const job = uploadQueue.shift();
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', `/api/upload?name=${encodeURIComponent(job.f.name)}&category=${state.category}${job.folder ? '&folder=' + job.folder : ''}`);
+  xhr.open('POST', `/api/upload?name=${encodeURIComponent(job.f.name)}&category=${job.category || state.category}${job.folder ? '&folder=' + job.folder : ''}`);
   xhr.setRequestHeader('X-Marginalia', '1');
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
   xhr.upload.onprogress = e => {

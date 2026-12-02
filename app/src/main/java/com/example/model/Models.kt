@@ -2,7 +2,8 @@ package com.example.model
 
 enum class DocumentCategory(val displayName: String) {
     BOOK("Book"),
-    ARTICLE("Article")
+    ARTICLE("Article"),
+    DISPATCH("Dispatch")
 }
 
 enum class DocumentType(val extension: String) {
