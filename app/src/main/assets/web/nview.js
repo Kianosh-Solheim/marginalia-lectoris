@@ -29,8 +29,9 @@ function noteBody(text, from, idx, go) {
   const out = []; let last = 0; const s = String(text || '');
   for (const m of s.matchAll(NOTE_LINK)) {
     if (m.index > last) out.push(s.slice(last, m.index));
-    const t = idx.resolve(m[1], from);
+    const t = idx.resolve(m[1], from), k = !t && typeof knowData !== 'undefined' && knowData ? knowData.find(m[1]) : null;
     out.push(t ? h('a', { class: 'nlink', href: `#/notes/n/${t.id}`, title: t.documentTitle, onclick: e => { e.preventDefault(); go(`#/notes/n/${t.id}`); } }, m[2] || m[1])
+      : k ? h('a', { class: 'nlink', href: kHref(k), title: KIND_LABEL[k.kind], onclick: e => { e.preventDefault(); go(kHref(k)); } }, m[2] || m[1])
       : h('span', { class: 'nlink missing', title: 'No note has this title (yet)' }, m[2] || m[1]));
     last = m.index + m[0].length;
   }
@@ -49,6 +50,8 @@ function linkComplete(ta) {
     let list = notesCache && notesCache.list;
     if (!list) { try { list = (await api('highlights')).highlights || []; } catch (_) { list = []; } }
     titles = list.filter(n => n.title).map(n => ({ title: n.title, book: n.documentTitle || '' }));
+    // People, concepts and freehand notes too (know.js).
+    if (typeof knowData !== 'undefined' && knowData) titles = knowData.entries.map(e => ({ title: e.name, book: KIND_LABEL[e.kind] })).concat(titles);
     return titles;
   };
   const close = () => { if (box) { box.remove(); box = null; } start = -1; };
@@ -169,6 +172,8 @@ async function loadVault() {
   notesCache = { docs: Object.fromEntries(lib.map(d => [d.id, d])), list: all.highlights || [] };
   vault.idx = noteIndex(notesCache.list);
   try { vault.pages = await api('note-pages'); } catch (_) { vault.pages = vault.pages || {}; }
+  // People, concepts and freehand notes (know.js); the notes view works without them.
+  try { await loadKnow(); } catch (e) { console.warn(e); }
 }
 const vaultGo = href => { if (location.hash === href) drawVault(); else location.hash = href; };
 async function vaultReload() { try { await loadVault(); } catch (e) { fail(e); } drawVault(); }
@@ -254,6 +259,8 @@ function drawVault() {
   });
   if (!tree.books.length) tr.append(h('div', { class: 'muted', style: { padding: '10px' } }, tree.filtered ? 'No notes match.' : 'No notes yet.'));
   left.append(tr);
+  const kt = knowTree(kind, decodeURIComponent(parts.slice(2).join('/')), go, tree.terms);
+  if (kt) left.append(kt);
   const tags = new Map(); notesCache.list.forEach(n => splitTags(n.tags).forEach(t => tags.set(t, (tags.get(t) || 0) + 1)));
   if (tags.size) left.append(h('div', { class: 'nvtags' }, h('div', { class: 'label' }, 'Tags'),
     [...tags.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 80).map(([t, c]) =>
@@ -261,6 +268,7 @@ function drawVault() {
 
   // ---- middle and right
   const mid = clear(vault.mid), right = clear(vault.right);
+  mid.classList.remove('kgmid');
   const outline = [];
   const linkTo = n => h('a', { class: 'nlink', href: `#/notes/n/${n.id}`, onclick: e => { e.preventDefault(); go(`#/notes/n/${n.id}`); } }, n.title || 'Untitled');
   const bookTitle = id => { const n = notesCache.list.find(x => x.documentId === id); return n ? n.documentTitle : 'Book'; };
@@ -268,12 +276,18 @@ function drawVault() {
   const crumb = (label, href) => h('a', { href, onclick: e => { e.preventDefault(); go(href); } }, label);
   let gNodes = [], gEdges = [];
 
+  if (!(vault.results && tree.terms.length) && drawKnowPage(kind, decodeURIComponent(parts.slice(2).join('/')), mid, right, go)) {
+    // A person, concept or freehand note, their lists, or the graph (know.js).
+    vault.mid.scrollTop = 0;
+    return;
+  }
   if (vault.results && tree.terms.length) {
     // Search results: best first (a hit in the title counts most), each with the stretch that matched.
     const score = n => tree.terms.reduce((a, t) => a + (norm(n.title || '').includes(t) ? 4 : 0) + (norm(n.userNotes || '').includes(t) ? 2 : 0) + (norm(n.highlightedText || '').includes(t) ? 1 : 0), 0);
     const hits = tree.hits.slice().sort((a, b) => score(b) - score(a) || b.created - a.created);
     add(mid, h('h1', { class: 'nvtitle' }, `${hits.length} note${hits.length === 1 ? '' : 's'} for “${(vault.q || state.query).trim()}”`),
       vault.tag ? h('div', { class: 'muted', style: { marginBottom: '8px' } }, 'Within the tag #' + vault.tag) : null,
+      knowHits(tree.terms, go),
       hits.length ? null : h('div', { class: 'muted' }, 'Nothing found. All the words must be in the same note.'),
       hits.slice(0, 200).map(n => {
         const where = [n.documentTitle, chapterOf(n), n.printedPageLabel ? 'p. ' + n.printedPageLabel : ''].filter(Boolean).join(' · ');
@@ -295,12 +309,14 @@ function drawVault() {
       h('div', { class: 'nvhead' }, noteCover(d, openIt), h('div', { class: 'nvprops' },
         h('div', null, h('span', { class: 'label' }, 'Tags'), tagsOf.length ? h('span', { class: 'tags' }, tagsOf.map(t => h('span', { class: 'tag', onclick: () => { vault.tag = t; drawVault(); } }, '#' + t))) : h('span', { class: 'muted' }, 'none')),
         h('div', null, h('span', { class: 'label' }, 'Source'), h('span', null, h('a', { href: `#/book/${cur.documentId}` }, cur.documentTitle), cur.documentAuthor ? ' · ' + cur.documentAuthor : '')),
-        h('div', null, h('span', { class: 'label' }, 'Place'), h('span', null, notePlaceLinks(cur, d))))),
+        h('div', null, h('span', { class: 'label' }, 'Place'), h('span', null, notePlaceLinks(cur, d))),
+        noteAboutRow(cur, go))),
       cur.highlightedText ? h('blockquote', { class: 'nvquote', style: { borderLeftColor: cur.colorHex || '#000' } }, cur.highlightedText) : null,
       cur.userNotes ? h('div', { class: 'nvtext' }, noteBody(cur.userNotes, cur, vault.idx, go)) : h('div', { class: 'muted nvtext' }, 'No text of your own on this note yet. Press Edit to write some; type [[ to link to another note.'),
       h('div', { class: 'acts nvacts' },
         h('button', { class: 'btn fill', onclick: () => editNote(cur, async (_, deleted) => { if (deleted) { await loadVault(); vaultGo(chapHref); } else vaultReload(); }) }, 'Edit'),
         d && canRead(d) ? h('button', { class: 'btn', onclick: openIt }, 'Show in book') : null,
+        h('button', { class: 'btn', title: 'Add this passage to a person or concept note', onclick: () => addToDialog(cur, () => drawVault()) }, 'Add to…'),
         h('button', { class: 'btn', onclick: () => copyFromFile(`doc/${cur.documentId}/export/note?id=${cur.id}`, 'Note copied as Markdown') }, 'Copy as Markdown'),
         h('button', { class: 'btn', onclick: () => download(`doc/${cur.documentId}/export/note?id=${cur.id}`, 'Preparing the note…') }, '.md'),
         h('button', { class: 'btn', title: 'This note as a page (HTML) or a PDF', onclick: () => exportNotesDialog({ kind: 'n', noteId: cur.id, bookId: cur.documentId }) }, 'Export…'),
@@ -326,6 +342,7 @@ function drawVault() {
       h('h1', { class: 'nvtitle' }, kind === 'b' ? 'Notes on ' + title : title),
       h('div', { class: 'nvprops' },
         h('div', null, h('span', { class: 'label' }, 'Source'), h('span', null, h('a', { href: `#/book/${curBook}` }, bookTitle(curBook)))),
+        bookAuthorsRow(curBook, go),
         kind === 'c' ? h('div', null, h('span', { class: 'label' }, 'Chapter number'), (() => {
           const num = chapterNumber(curBook, curChap, () => drawVault());
           return h('span', null, num != null && num !== '' ? String(num) : h('span', { class: 'muted' }, 'not known'), ' ',
@@ -422,7 +439,13 @@ function drawVault() {
     add(mid, h('h1', { class: 'nvtitle' }, 'Notes'),
       h('p', { class: 'muted' }, 'Pick a book, a chapter or a note on the left. A book or chapter opens its overview page, which lists its notes as links.'),
       h('p', { class: 'muted' }, 'To link one note to another, edit it and type [[ — a list of note titles appears. The linked note then shows it under “Linked mentions”, and both appear in the graph.'),
-      notesCache.list.length ? h('div', { class: 'nvacts' }, h('button', { class: 'btn', title: 'All your notes as a site in one HTML file, or as a PDF', onclick: () => exportNotesDialog({ kind: 'all' }) }, 'Export all notes (HTML / PDF)…')) : null,
+      h('div', { class: 'nvacts' },
+        h('button', { class: 'btn fill', title: 'A note of your own, not tied to a book', onclick: () => newEntryDialog('note') }, '+ New note'),
+        h('button', { class: 'btn', onclick: () => newEntryDialog('concept') }, '+ Concept'),
+        h('button', { class: 'btn', onclick: () => newEntryDialog('person') }, '+ Person'),
+        h('button', { class: 'btn', title: 'Books, people and concepts as a graph', onclick: () => go('#/notes/graph') }, 'Graph')),
+      notesCache.list.length ? h('div', { class: 'nvacts' }, h('button', { class: 'btn', title: 'All your notes as a site in one HTML file, or as a PDF', onclick: () => exportNotesDialog({ kind: 'all' }) }, 'Export all notes (HTML / PDF)…'),
+        h('button', { class: 'btn', title: 'Choose what goes out, with the people, concepts and books it links to: Markdown for Obsidian or a small website', onclick: () => knowExportDialog(null) }, 'Export with links (Markdown / HTML)…')) : null,
       h('div', { class: 'label', style: { marginTop: '18px' } }, 'Latest notes'),
       notesCache.list.slice().sort((a, b) => b.created - a.created).slice(0, 15).map(n => h('div', { class: 'nvitem' }, linkTo(n), h('span', { class: 'muted' }, ' · ' + n.documentTitle))));
   }

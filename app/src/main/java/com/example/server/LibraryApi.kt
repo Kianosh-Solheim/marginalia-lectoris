@@ -14,6 +14,8 @@ import com.example.reader.CitationStyle
 import com.example.reader.Citations
 import com.example.reader.EditedVolumes
 import com.example.reader.FolderBooks
+import com.example.reader.Knowledge
+import com.example.reader.KnowledgeLinks
 import com.example.reader.MarkdownExporter
 import com.example.reader.PdfChapterHelper
 import com.example.reader.PdfDocumentRenderer
@@ -132,6 +134,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 val out = withContext(Dispatchers.IO) { com.example.reader.NoteSync.changes(context, docs, b.optLong("since")) }
                 return HttpResponse.json(out.put("applied", r.total).toString())
             }
+            s.firstOrNull() == "knowledge" -> return knowledgeRoute(req, s.drop(1))
             s.firstOrNull() == "dictation" -> return dictationRoute(req, s.drop(1))
             s.firstOrNull() == "voice" -> return voiceRoute(req, s.drop(1))
             s.firstOrNull() == "lexicon" -> return lexiconRoute(req, s.drop(1))
@@ -794,6 +797,103 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
         .put("colorHex", h.colorHex)
         .put("tags", h.tags)
         .put("created", h.createdTimestamp)
+
+    // ------------------------------------------------------------------ person, concept and freehand notes
+
+    private suspend fun knowledgeRoot(): java.io.File {
+        val st = db.settingsDao().getSettingsSnapshot() ?: com.example.data.local.SettingsEntity()
+        return com.example.data.StorageManager.getRootDirectory(context, st.customStoragePath, st.storageLocationType)
+    }
+
+    /**
+     * knowledge                      GET: every note, the links of highlights to them, each item's author links
+     * knowledge                      POST {kind, title, fields?, writing?}: a new note
+     * knowledge/link                 POST {highlight, kind, name, on}: link a passage to a person or concept
+     * knowledge/<kind>/<name>        GET (the .md), PUT {title?, fields?, writing?}, DELETE
+     * knowledge/<kind>/<name>/convert POST {to}
+     * knowledge/person/<name>/photo  GET, PUT (the picture's bytes; ?ext=jpg)
+     */
+    private suspend fun knowledgeRoute(req: HttpRequest, s: List<String>): HttpResponse {
+        val m = req.method
+        val root = knowledgeRoot()
+        val links = KnowledgeLinks.get(context.filesDir)
+        val noStore = { r: HttpResponse -> r.header("Cache-Control", "no-store") }
+        fun entryJson(e: Knowledge.Entry) = HttpResponse.json(Knowledge.json(root, e).toString())
+        when {
+            s.isEmpty() && m == "GET" -> {
+                val docs = db.documentDao().getAllDocumentsSnapshot()
+                Knowledge.ensureAuthors(root, docs.flatMap { com.example.reader.FolderSync.authorLinksOf(it) })
+                val hls = db.highlightDao().getAllHighlights().first()
+                val all = links.snapshot()
+                val byHl = JSONObject()
+                hls.forEach { h -> all.optJSONObject(KnowledgeLinks.keyOf(h.uuid, h.id))?.let { byHl.put(h.id.toString(), it) } }
+                val authors = JSONObject()
+                docs.forEach { d -> authors.put(d.id.toString(), JSONArray(com.example.reader.FolderSync.authorLinksOf(d))) }
+                return noStore(HttpResponse.json(JSONObject()
+                    .put("entries", JSONArray(Knowledge.list(root).map { Knowledge.json(root, it) }))
+                    .put("links", byHl)
+                    .put("authors", authors)
+                    .put("folders", JSONObject().put("person", Knowledge.dir(root, Knowledge.Kind.PERSON).absolutePath).put("concept", Knowledge.dir(root, Knowledge.Kind.CONCEPT).absolutePath).put("note", Knowledge.dir(root, Knowledge.Kind.NOTE).absolutePath))
+                    .toString()))
+            }
+            s.isEmpty() && m == "POST" -> {
+                val b = JSONObject(req.bodyText())
+                val title = b.optString("title").trim(); require(title.isNotBlank()) { "Give the note a title." }
+                val kind = Knowledge.Kind.of(b.optString("kind", "note"))
+                if (kind == Knowledge.Kind.PERSON) Knowledge.findPerson(Knowledge.list(root), title)?.let { return entryJson(it) }
+                return entryJson(Knowledge.create(root, kind, title, Knowledge.fieldsFrom(b.optJSONObject("fields")).orEmpty(), b.optString("writing")))
+            }
+            s == listOf("link") && m == "POST" -> {
+                val b = JSONObject(req.bodyText())
+                val h = db.highlightDao().getHighlightById(b.optLong("highlight")) ?: throw NoSuchElementException("No such note.")
+                val kind = Knowledge.Kind.of(b.optString("kind"))
+                var name = b.optString("name").trim(); require(name.isNotBlank()) { "Which note?" }
+                val on = b.optBoolean("on", true)
+                // A name with no note yet gets one (the subject of a biography, a new concept).
+                if (on) {
+                    val existing = if (kind == Knowledge.Kind.PERSON) Knowledge.findPerson(Knowledge.list(root), name) else Knowledge.read(root, kind, name)
+                    name = (existing ?: Knowledge.create(root, kind, name)).name
+                }
+                links.set(KnowledgeLinks.keyOf(h.uuid, h.id), kind, name, on)
+                val (p, c) = links.of(KnowledgeLinks.keyOf(h.uuid, h.id))
+                return HttpResponse.json(JSONObject().put("name", name).put("people", JSONArray(p)).put("concepts", JSONArray(c)).toString())
+            }
+            s.size >= 2 -> {
+                val kind = Knowledge.Kind.of(s[0]); val name = s[1]
+                val rest = s.drop(2)
+                when {
+                    rest.isEmpty() && m == "GET" -> {
+                        val f = Knowledge.file(root, kind, name); if (!f.isFile) throw NoSuchElementException("No such note.")
+                        return noStore(HttpResponse.text(200, f.readText(), "text/markdown; charset=utf-8")
+                            .header("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(f.name, "UTF-8").replace("+", "%20")))
+                    }
+                    rest.isEmpty() && m == "PUT" -> {
+                        val b = JSONObject(req.bodyText())
+                        val title = if (b.has("title")) b.optString("title").trim().ifBlank { null } else null
+                        val writing = if (b.has("writing")) b.optString("writing") else null
+                        return entryJson(Knowledge.update(root, kind, name, title, Knowledge.fieldsFrom(b.optJSONObject("fields")), writing, links))
+                    }
+                    rest.isEmpty() && m == "DELETE" -> { Knowledge.delete(root, kind, name, links); return HttpResponse.json("{\"ok\":true}") }
+                    rest == listOf("convert") && m == "POST" -> {
+                        val b = JSONObject(req.bodyText())
+                        return entryJson(Knowledge.convert(root, kind, name, Knowledge.Kind.of(b.optString("to")), links))
+                    }
+                    rest == listOf("photo") && m == "GET" -> {
+                        val e = Knowledge.read(root, kind, name) ?: throw NoSuchElementException("No such person.")
+                        val f = Knowledge.photoFile(root, e) ?: throw NoSuchElementException("No photo.")
+                        val type = when (f.extension.lowercase()) { "png" -> "image/png"; "webp" -> "image/webp"; "gif" -> "image/gif"; else -> "image/jpeg" }
+                        return HttpResponse.FileBody(f, type).header("Cache-Control", "max-age=86400")
+                    }
+                    rest == listOf("photo") && (m == "PUT" || m == "POST") -> {
+                        val bytes = req.body.readBytes(); require(bytes.size in 1..15 * 1024 * 1024) { "The picture is empty or too large (15 MB at most)." }
+                        val ext = req.query["ext"].orEmpty().lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") } ?: "jpg"
+                        return entryJson(Knowledge.setPhoto(root, name, bytes, ext))
+                    }
+                }
+            }
+        }
+        throw NoSuchElementException("No such route.")
+    }
 
     private suspend fun allHighlights(): JSONObject {
         val docs = db.documentDao().getAllDocumentsSnapshot().associateBy { it.id }
