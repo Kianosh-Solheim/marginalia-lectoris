@@ -635,6 +635,10 @@ object MarkdownExporter {
                 highlight.pageNumber, document.fileType.equals("PDF", true))
             sb.appendLine("citekey: ${Citations.citeKey(document, rec)}")
             sb.appendLine("citation: \"${Citations.inText(Citations.defaultStyle(), document, rec, page).replace("\"", "'")}\"")
+            // Who and what this passage is about (person and concept notes), for the bases in those notes.
+            val about = KnowledgeLinks.frontMatter(highlight.uuid, highlight.id,
+                runCatching { Citations.year(document, rec) }.getOrDefault("").takeIf { it != "n.d." }.orEmpty(), highlight.highlightedText)
+            if (about.isNotBlank()) sb.appendLine(about)
         }
         if (settings.customFrontmatterYaml.isNotBlank()) {
             sb.appendLine(settings.customFrontmatterYaml.trim())

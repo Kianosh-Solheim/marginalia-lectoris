@@ -1090,6 +1090,8 @@ function noteMenu(n, d, onChanged, openIt) {
     { label: 'Edit…', fn: () => editNote(n, onChanged) },
     { label: 'Change colour', sub: COLORS.map(([name, hex]) => ({ label: name, color: hex, hint: (n.colorHex || '').toUpperCase() === hex ? '✓' : '', fn: recolor(hex) })) },
     '-',
+    { label: 'Add to person or concept…', fn: () => addToDialog(n, onChanged) },
+    '-',
     { label: 'Copy quote', fn: () => copyText(n.highlightedText, 'Quote copied') },
     { label: 'Copy as Markdown', fn: () => copyFromFile(`doc/${n.documentId}/export/note?id=${n.id}`, 'Note copied as Markdown') },
     { label: 'Copy Obsidian link', hint: `[[${(n.title || '').slice(0, 24)}…]]`, fn: () => copyText(`[[${n.title}]]`, 'Link copied') },
@@ -1144,6 +1146,9 @@ function selectionMenu(ctx, sel, onDone) {
       try { await sel.save({ colorHex: hex }); toast('Highlighted'); onDone(); } catch (e) { fail(e); }
     } })) },
     { label: 'Add note…', fn: () => noteDialog(ctx, sel, localGet('ml.color', '#FFEB3B'), onDone) },
+    { label: 'Add to person or concept…', fn: async () => {
+      try { const r = await sel.save({ colorHex: localGet('ml.color', '#FFEB3B') }); onDone(); if (r && r.id) addToDialog(Object.assign({ documentId: ctx.d.id, highlightedText: sel.text }, r)); } catch (e) { fail(e); }
+    } },
     '-',
     { label: 'Copy', fn: () => copyText(sel.text, 'Copied') },
     { label: 'Copy with citation', hint: inTextFor(ctx.d, sel.pageRef).slice(0, 30), fn: () => {
@@ -3764,6 +3769,9 @@ function selectionBar(ctx, sel, onDone) {
     ctx.audio ? h('button', { class: 'btn', title: 'Play the audiobook from this passage', onmousedown: e => e.preventDefault(), onclick: () => { ctx.audio.playFromText(sel.text, sel.loc && sel.loc.page); onDone(true); } }, '▶ Listen') : null,
     sel.text.trim().split(/\s+/).length <= 6 ? h('button', { class: 'btn', title: 'Keep this word in your lexicon, with the sentence it stands in', onmousedown: e => e.preventDefault(), onclick: () => lexAddFromReader(ctx, sel) }, 'Lexicon +') : null,
     setAsButton(ctx, sel, onDone),
+    h('button', { class: 'btn', title: 'Highlight this and add it to a person or concept note', onmousedown: e => e.preventDefault(), onclick: async () => {
+      try { const r = await sel.save({ colorHex: color }); onDone(); if (r && r.id) addToDialog(Object.assign({ documentId: ctx.d.id, highlightedText: sel.text }, r)); } catch (e) { fail(e); }
+    } }, 'Add to…'),
     h('button', { class: 'btn quiet', onmousedown: e => e.preventDefault(), onclick: () => { onDone(true); } }, '×'));
   ctx.mainArea.append(bar);
 }
