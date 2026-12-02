@@ -1846,8 +1846,8 @@ main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column
 .ktree .nvrow.leaf .kav { border-width: 1px; font-size: 7px; }
 .kplus { border: 0; background: none; cursor: pointer; font-size: 15px; padding: 0 4px; color: var(--grey); }
 .kplus:hover { color: var(--ink); }
-.kdot { width: 8px; height: 8px; flex: none; border: 1px solid var(--ink); }
-.kdot.note { border-radius: 50%; }
+.kdot { display: inline-block; width: 8px; height: 8px; flex: none; border: 1px solid var(--ink); }
+.kdot.kd-note { border-radius: 50%; }
 .kabout { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .kchip { display: inline-flex; align-items: center; gap: 4px; }
 .khits { margin-bottom: 14px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); }

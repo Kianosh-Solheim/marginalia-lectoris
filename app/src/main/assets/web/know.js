@@ -492,7 +492,7 @@ function knowIndexPage(kind, mid, right, go) {
       if (kind === 'person') {
         const n = knowData.works(e).length, p = knowData.passages(e).length;
         put(grid, h('a', { class: 'kpcard', href: kHref(e), onclick: ev => { ev.preventDefault(); go(kHref(e)); } }, kAvatar(e, 56),
-          h('div', null, h('div', { class: 'kpname' }, e.name), h('div', { class: 'muted', style: { fontSize: '12px' } }, [kLife(e), n ? n + (n === 1 ? ' work' : ' works') : '', p ? p + ' passages' : ''].filter(Boolean).join(' · ')))));
+          h('div', null, h('div', { class: 'kpname' }, e.name), h('div', { class: 'muted', style: { fontSize: '12px' } }, [kLife(e), n ? n + (n === 1 ? ' work' : ' works') : '', p ? p + (p === 1 ? ' passage' : ' passages') : ''].filter(Boolean).join(' · ')))));
       } else {
         const p = kind === 'concept' ? knowData.passages(e).length : 0;
         put(grid, h('div', { class: 'nvitem' }, kLinkEl(e, go), h('span', { class: 'muted' }, ' · ' + [p ? p + (p === 1 ? ' passage' : ' passages') : '', e.writing ? Math.max(1, Math.round(e.writing.split(/\s+/).length)) + ' words' : 'empty'].filter(Boolean).join(' · '))));
@@ -532,7 +532,7 @@ function knowTree(kind, name, go, terms) {
       h('button', { class: 'kplus', title: 'New ' + KIND_LABEL[k].toLowerCase(), onclick: () => newEntryDialog(k) }, '+')));
     if (!isOpen) return;
     list.slice(0, 500).forEach(e => put(wrap, h('div', { class: 'nvrow leaf flat' + (cur === e ? ' on' : ''), title: e.name, onclick: () => go(kHref(e)) },
-      k === 'person' ? kAvatar(e, 16) : h('span', { class: 'kdot ' + k }), h('span', { class: 'nvname' }, e.name))));
+      k === 'person' ? kAvatar(e, 16) : h('span', { class: 'kdot kd-' + k }), h('span', { class: 'nvname' }, e.name))));
     if (!list.length) put(wrap, h('div', { class: 'muted', style: { padding: '2px 24px', fontSize: '12px' } }, 'None yet'));
   });
   put(wrap, h('div', { class: 'nvrow book' + (kind === 'graph' ? ' on' : ''), onclick: () => go('#/notes/graph') }, h('span', { class: 'nvcaret' }, '◎'), h('span', { class: 'nvname' }, 'Graph')));
@@ -677,12 +677,12 @@ function coverGraph(nodes, edges, go, opts = {}) {
     const R = 40 * Math.sqrt(N + 1);
     P = nodes.map((n, i) => n.main ? { x: 0, y: 0 } : { x: (rnd() - .5) * R * 2, y: (rnd() - .5) * R * 2 });
     const deg = new Array(N).fill(0); E.forEach(([a, b]) => { deg[a]++; deg[b]++; });
-    const iters = N > 400 ? 160 : N > 150 ? 260 : 360, rep = opts.small ? 1800 : 3400, len = opts.small ? 70 : 95;
+    const iters = N > 400 ? 160 : N > 150 ? 260 : 360, rep = opts.small ? 1800 : 9000, len = opts.small ? 70 : 150;
     for (let it = 0; it < iters; it++) {
       const cool = 1 - it / iters, F = P.map(() => ({ x: 0, y: 0 }));
       for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
         let dx = P[i].x - P[j].x, dy = P[i].y - P[j].y; const d2 = Math.max(90, dx * dx + dy * dy);
-        if (d2 > 250000) continue;
+        if (d2 > 640000) continue;
         const d = Math.sqrt(d2), f = rep / d2; dx /= d; dy /= d;
         F[i].x += dx * f; F[i].y += dy * f; F[j].x -= dx * f; F[j].y -= dy * f;
       }
