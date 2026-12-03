@@ -2063,7 +2063,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             r0 == "" && m == "GET" -> HttpResponse.json(P.json(doc).toString()).header("Cache-Control", "no-store")
             r0 == "" && (m == "PUT" || m == "PATCH") -> {
                 val b = JSONObject(req.bodyText())
-                P.setLocation(context, doc, P.Location.of(b.optJSONObject("location") ?: b))
+                P.setLocation(context, doc, com.example.reader.PhysicalBooks.Location.of(b.optJSONObject("location") ?: b))
                 HttpResponse.json(P.json(doc).toString())
             }
             r0 == "pages" && rest.size == 1 && m == "POST" -> {
