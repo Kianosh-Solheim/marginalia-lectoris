@@ -48,6 +48,40 @@ object Dispatches {
         return if (noteCount > 0) "Has notes · moves to Articles $whenText" else "Deleted $whenText"
     }
 
+    // ------------------------------------------------------------------ front page
+
+    /** What the newspaper-style front page shows of an item: its lead photo (if any), the site and date line, and an excerpt. */
+    class Preview(val hasPhoto: Boolean, val kicker: String, val excerpt: String)
+
+    private val previews = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Preview>>()
+
+    /**
+     * Read from the saved EPUB: the lead photo is its cover image (the same picture the library shows as
+     * the item's cover), the kicker line is "Site · date", the excerpt is the standfirst or first paragraph.
+     * A PDF or other file has no photo and no excerpt. Cached per file and modification time.
+     */
+    fun preview(d: DocumentEntity): Preview {
+        val f = File(d.filePath)
+        if (!f.isFile || !d.fileType.equals("EPUB", true)) return Preview(false, "", "")
+        val key = f.absolutePath
+        previews[key]?.let { (mtime, p) -> if (mtime == f.lastModified()) return p }
+        val p = runCatching {
+            java.util.zip.ZipFile(f).use { zip ->
+                val opf = zip.entries().asSequence().firstOrNull { it.name.endsWith(".opf") }?.let { e -> zip.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) } }.orEmpty()
+                val hasPhoto = opf.contains("cover-image")
+                val chapter = zip.getEntry("OEBPS/article.xhtml")?.let { e -> zip.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) } }.orEmpty()
+                val doc = org.jsoup.Jsoup.parse(chapter)
+                val kicker = doc.selectFirst("p.kicker")?.text().orEmpty()
+                val excerpt = (doc.selectFirst("p.standfirst") ?: doc.select("p").firstOrNull { p ->
+                    p.classNames().none { it in setOf("kicker", "byline", "saved", "caption") } && p.text().length > 40
+                })?.text().orEmpty()
+                Preview(hasPhoto, kicker, if (excerpt.length > 320) excerpt.take(317).substringBeforeLast(' ') + "…" else excerpt)
+            }
+        }.getOrDefault(Preview(false, "", ""))
+        previews[key] = f.lastModified() to p
+        return p
+    }
+
     // ------------------------------------------------------------------ expiry
 
     /** Runs [sweep] at most once an hour (app start, opening the library in the browser). */

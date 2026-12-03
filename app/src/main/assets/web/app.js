@@ -3207,8 +3207,9 @@ function uploadPanel() {
 }
 
 /**
- * Dispatches, the temporary reading inbox: newest first, a ruled column like a paper's news in brief.
- * Each item says when it goes; Keep moves it to Articles now, Delete removes it.
+ * Dispatches, the temporary reading inbox, laid out as an old-style newspaper front page: a masthead
+ * with the date, the newest story with a photo as the lead (its first picture, large), and the rest in
+ * ruled columns. Each story says when it goes; Keep moves it to Articles now, Delete removes it.
  */
 function renderDispatches(shelf, toolbar, tagbar, docs) {
   const file = h('input', { type: 'file', multiple: true, accept: '.html,.htm,.xhtml,.pdf,.epub', hidden: true });
@@ -3219,40 +3220,58 @@ function renderDispatches(shelf, toolbar, tagbar, docs) {
     h('button', { class: 'btn', title: 'Web pages (.html, e.g. saved with SingleFile), PDFs or EPUBs', onclick: () => file.click() }, '+ Add to Dispatches'), file);
   clear(tagbar);
   clear(shelf);
-  shelf.append(h('div', { class: 'dispatch-intro' },
-    h('h2', null, 'Dispatches'),
-    h('p', { class: 'muted' }, 'A reading inbox for news and other passing things. Each item is deleted after 7 days. If you take notes in it, it moves to Articles instead, and its saved copy stays with your notes. A web page is saved as a clean copy of the article: headline, text and pictures, without menus and ads.')));
+  const today = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const paper = h('div', { class: 'paper' },
+    h('header', { class: 'masthead' },
+      h('div', { class: 'ears' },
+        h('span', null, `No. ${docs.length}`),
+        h('span', { class: 'motto' }, 'All the news fit to keep for a week'),
+        h('span', null, 'Kept 7 days')),
+      h('h1', null, 'The Dispatches'),
+      h('div', { class: 'dateline' }, h('span', null, today), h('span', null, 'Notes keep a story for good'))));
+  shelf.append(paper);
   if (!docs.length) {
-    shelf.append(h('div', { class: 'empty' }, h('h2', null, 'Nothing here yet'),
-      h('div', { class: 'muted' }, 'Drop an .html or .pdf file here, use “+ Add to Dispatches”, or share a page to the app on the tablet and choose Dispatch.')));
+    paper.append(h('div', { class: 'press-empty' }, h('h2', null, 'No news today'),
+      h('p', null, 'Drop an .html or .pdf file here, use “+ Add to Dispatches”, or share a page to the app on the tablet and choose Dispatch.')));
     return;
   }
-  const list = h('div', { class: 'dispatches' });
-  docs.slice().sort((a, b) => b.dateAdded - a.dateAdded).forEach(d => {
+  const sorted = docs.slice().sort((a, b) => b.dateAdded - a.dateAdded);
+  const lead = sorted.find(d => d.photo) || sorted[0];
+  const rest = sorted.filter(d => d !== lead);
+  const story = (d, big) => {
     const open = () => { location.hash = canRead(d) ? `#/read/${d.id}` : `#/book/${d.id}`; };
     let confirming = false;
-    const del = h('button', { class: 'btn quiet', onclick: async e => {
+    const del = h('button', { class: 'press-act', onclick: async e => {
       e.stopPropagation();
-      if (!confirming) { confirming = true; del.textContent = 'Delete for good?'; del.classList.add('fill'); return; }
+      if (!confirming) { confirming = true; del.textContent = 'Delete for good?'; del.classList.add('sure'); return; }
       try { await api(`doc/${d.id}`, { method: 'DELETE' }); toast('Deleted'); showLibrary(); } catch (err) { fail(err); }
     } }, 'Delete');
-    const row = h('article', { class: 'dispatch', onclick: open },
-      h('div', { class: 'kicker' }, `${d.fileType} · saved ${new Date(d.dateAdded).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`),
-      h('h3', null, d.title),
-      (d.displayAuthor || d.author) && d.author !== 'Unknown Author' ? h('div', { class: 'by' }, d.displayAuthor || d.author) : null,
+    const by = (d.displayAuthor || d.author) && d.author !== 'Unknown Author' ? (d.displayAuthor || d.author) : '';
+    const kicker = d.kicker || `${d.fileType} · saved ${new Date(d.dateAdded).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`;
+    const el = h('article', { class: 'story' + (big ? ' lead' : ''), onclick: open },
+      h('div', { class: 'kicker' }, kicker),
+      h('h2', null, d.title),
+      by ? h('div', { class: 'by' }, 'By ' + by) : null,
+      (() => {
+        const fig = d.photo ? h('figure', null, h('img', { src: coverUrl(d), alt: '', loading: 'lazy' })) : null;
+        const ex = d.excerpt ? h('p', { class: 'excerpt' }, d.excerpt) : null;
+        // The lead: photo and text side by side, divided by a rule.
+        return big ? h('div', { class: 'lead-body' + (fig ? ' with-photo' : '') }, fig, ex) : [fig, ex];
+      })(),
       h('div', { class: 'foot' },
         h('span', { class: 'status' + (d.highlights > 0 ? ' kept' : '') }, dispatchStatus(d)),
-        h('span', { class: 'spacer' }),
-        h('button', { class: 'btn quiet', onclick: e => { e.stopPropagation(); open(); } }, 'Read'),
-        h('button', { class: 'btn quiet', title: 'Move it to Articles now, for good', onclick: async e => {
-          e.stopPropagation();
-          try { await api(`doc/${d.id}`, { method: 'PATCH', json: { category: 'ARTICLE' } }); toast('Kept: now in Articles'); showLibrary(); } catch (err) { fail(err); }
-        } }, 'Keep'),
-        del));
-    onContext(row, () => docMenu(d, () => showLibrary()));
-    list.append(row);
-  });
-  shelf.append(list);
+        h('span', { class: 'acts' },
+          h('button', { class: 'press-act', onclick: e => { e.stopPropagation(); open(); } }, 'Read'),
+          h('button', { class: 'press-act', title: 'Move it to Articles now, for good', onclick: async e => {
+            e.stopPropagation();
+            try { await api(`doc/${d.id}`, { method: 'PATCH', json: { category: 'ARTICLE' } }); toast('Kept: now in Articles'); showLibrary(); } catch (err) { fail(err); }
+          } }, 'Keep'),
+          del)));
+    onContext(el, () => docMenu(d, () => showLibrary()));
+    return el;
+  };
+  paper.append(story(lead, true));
+  if (rest.length) paper.append(h('div', { class: 'press-cols' }, rest.map(d => story(d, false))));
 }
 
 function uploadFiles(files, category) {
