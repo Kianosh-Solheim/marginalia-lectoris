@@ -1916,3 +1916,17 @@ main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column
 .kgn.main text { font-weight: 700; fill: var(--ink); }
 .kgn:not(.main):hover .kgframe { stroke-width: 2.5; }
 @media (max-width: 700px) { .kfields { grid-template-columns: 1fr; } .kperson { flex-direction: column; align-items: flex-start; } }
+
+/* Physical books: where the book is kept, and its photographed pages */
+.physical { border: 1px solid var(--ink); padding: 10px 12px; margin: 8px 0 14px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.physical .pend { color: var(--red, #b91c1c); font-weight: 600; }
+.pgcompare { border: 1px solid var(--ink); padding: 10px; margin-bottom: 12px; }
+.pgpair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
+.pgpair figure { margin: 0; }
+.pgpair figcaption { font: 600 11px/1.4 var(--mono, monospace); text-transform: uppercase; margin-bottom: 4px; }
+.pgpair .pgphoto { width: 100%; max-height: 60vh; object-fit: contain; border: 1px solid var(--rule); background: #fff; }
+.pggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+.pgcell { display: flex; flex-direction: column; gap: 4px; }
+.pgcell .pgphoto { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border: 1px solid var(--rule); background: #fff; }
+@media (max-width: 640px) { .pgpair { grid-template-columns: 1fr; } }
+.btn.danger { color: var(--red, #b91c1c); }

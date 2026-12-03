@@ -164,6 +164,13 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 return HttpResponse.json(JSONObject().put("documents", JSONArray(t.documents)).put("notes", JSONArray(t.notes)).toString())
             }
             s == listOf("upload") && m == "POST" -> return upload(req)
+            // A physical book (a printed book on a shelf): made here, or on a paired phone (with its own ID).
+            s == listOf("physical") && m == "POST" -> {
+                val b = JSONObject(req.bodyText())
+                val doc = com.example.reader.PhysicalBooks.create(context, b.optString("title"), b.optString("author"),
+                    com.example.reader.PhysicalBooks.Location.of(b.optJSONObject("location") ?: b), b.optString("uuid"))
+                return HttpResponse.json(docJson(db.documentDao().getDocumentById(doc.id) ?: doc, 0).toString(), 201)
+            }
             s.firstOrNull() == "zotero" -> return zoteroApi.route(req, s.drop(1))
             s.firstOrNull() == "gcal" -> return gcalRoute(req, s.drop(1))
             s.firstOrNull() == "writing" -> return writingApi.route(req, s.drop(1))
@@ -492,6 +499,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                     .put("hits", JSONArray().apply { hits.forEach { put(hitJson(it)) } })
                     .put("notes", JSONArray().apply { notes.forEach { put(noteHitJson(it)) } }).toString())
             }
+            what == "physical" -> physicalRoute(req, doc, rest.drop(1))
             // The printed page numbers of a PDF, laid down by hand (sections), and the notes that follow them.
             what == "page-numbers" && m == "GET" -> HttpResponse.json(JSONObject()
                 .put("sections", JSONArray().apply { com.example.reader.PageNumbering.sections(context, doc.id).forEach { put(JSONObject().put("from", it.from).put("start", it.start).put("roman", it.roman)) } })
@@ -699,6 +707,13 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 if (com.example.reader.Dispatches.isDispatch(d)) {
                     val p = com.example.reader.Dispatches.preview(d)
                     put("photo", p.hasPhoto); put("kicker", p.kicker); put("excerpt", p.excerpt)
+                }
+            }
+            .apply {
+                // A printed book on a shelf, its pages photographed on the phone (see PhysicalBooks).
+                com.example.reader.PhysicalBooks.read(d)?.let { b ->
+                    put("physical", true); put("location", b.location.toJson()); put("locationLabel", b.location.label())
+                    put("physicalPages", b.pages.size); put("physicalPending", b.pending.size)
                 }
             }
             .put("pinned", d.isPinnedToWidget)
@@ -1708,8 +1723,12 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             .header("Cache-Control", "private, max-age=86400")
     }
 
+    private val rendererTimes = HashMap<Long, Long>()
+
     private fun renderer(doc: DocumentEntity): PdfDocumentRenderer = synchronized(renderers) {
-        renderers[doc.id]?.let { return it }
+        val mtime = File(doc.filePath).lastModified()
+        renderers[doc.id]?.let { r -> if (rendererTimes[doc.id] == mtime) return r; runCatching { renderers.remove(doc.id)?.close() } }
+        rendererTimes[doc.id] = mtime
         while (renderers.size >= 2) { val k = renderers.keys.first(); runCatching { renderers.remove(k)?.close() } }
         PdfDocumentRenderer(File(doc.filePath), context).also { renderers[doc.id] = it }
     }
@@ -2029,6 +2048,56 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
         }
     }
 
+    // ------------------------------------------------------------------------------- physical books
+
+    /**
+     * A physical book's pages: GET the place and pages; PUT the place; POST pages (a photo from the phone);
+     * pages/<id>/photo (?w= for a small copy) and /words; POST pending/<id> (the decision on a page taken
+     * before); PATCH or DELETE pages/<id> (its printed number, or taking it out).
+     */
+    private suspend fun physicalRoute(req: HttpRequest, doc: DocumentEntity, rest: List<String>): HttpResponse {
+        val P = com.example.reader.PhysicalBooks
+        val m = req.method
+        val r0 = rest.getOrNull(0).orEmpty()
+        return when {
+            r0 == "" && m == "GET" -> HttpResponse.json(P.json(doc).toString()).header("Cache-Control", "no-store")
+            r0 == "" && (m == "PUT" || m == "PATCH") -> {
+                val b = JSONObject(req.bodyText())
+                P.setLocation(context, doc, P.Location.of(b.optJSONObject("location") ?: b))
+                HttpResponse.json(P.json(doc).toString())
+            }
+            r0 == "pages" && rest.size == 1 && m == "POST" -> {
+                val b = JSONObject(req.bodyText(48 * 1024 * 1024))
+                val jpeg = android.util.Base64.decode(b.getString("photo"), android.util.Base64.DEFAULT)
+                val r = P.addPage(context, doc, jpeg, b.optString("printed"), b.optJSONArray("words") ?: JSONArray(),
+                    b.optInt("w"), b.optInt("h"), b.optLong("capturedAt"), b.optString("captureId"), b.optString("mode", "ask"))
+                val out = when (r) {
+                    is com.example.reader.PhysicalBooks.AddResult.Added -> JSONObject().put("result", if (r.replaced != null) "replaced" else "added").put("page", r.page.toJson())
+                    is com.example.reader.PhysicalBooks.AddResult.NeedsDecision -> JSONObject().put("result", "pending").put("page", r.pending.toJson()).put("existing", r.existing.toJson())
+                    is com.example.reader.PhysicalBooks.AddResult.AlreadyHad -> JSONObject().put("result", "had").put("pageId", r.pageId)
+                }
+                HttpResponse.json(out.put("book", P.json(doc)).toString(), 201)
+            }
+            r0 == "pages" && rest.size >= 3 && rest[2] == "photo" && m == "GET" -> {
+                val w = req.query["w"]?.toIntOrNull()
+                val f = (if (w != null) P.thumbnail(doc, rest[1], w.coerceIn(120, 1200)) else P.photo(doc, rest[1])) ?: throw NoSuchElementException("No such page.")
+                HttpResponse.FileBody(f, "image/jpeg").header("Cache-Control", "private, max-age=86400")
+            }
+            r0 == "pages" && rest.size >= 3 && rest[2] == "words" && m == "GET" -> HttpResponse.json(P.words(doc, rest[1]).toString())
+            r0 == "pages" && rest.size == 2 && m == "PATCH" -> {
+                P.renumber(context, doc, rest[1], JSONObject(req.bodyText()).optString("printed"))
+                HttpResponse.json(P.json(doc).toString())
+            }
+            r0 == "pages" && rest.size == 2 && m == "DELETE" -> { P.removePage(context, doc, rest[1]); HttpResponse.json(P.json(doc).toString()) }
+            r0 == "pending" && rest.size == 2 && m == "POST" -> {
+                val b = JSONObject(req.bodyText())
+                P.resolve(context, doc, rest[1], b.optString("action"), b.optString("printed"))
+                HttpResponse.json(P.json(doc).toString())
+            }
+            else -> throw NoSuchElementException("Unknown address.")
+        }
+    }
+
     // ------------------------------------------------------------------------------- uploads
 
     private suspend fun upload(req: HttpRequest): HttpResponse {
@@ -2043,7 +2112,16 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
         try {
             tmp.outputStream().use { out -> req.body.copyTo(out, 256 * 1024) }
             require(tmp.length() == req.contentLength) { "The upload was interrupted." }
-            val doc = LibraryImporter.import(context, ops, tmp, name, req.query["category"].orEmpty())
+            // From a paired phone: an item it made itself (a dispatch) keeps its ID and the day it was added,
+            // so its notes sync and its seven days count from when it was saved there. Sent twice: the first one.
+            val phoneUuid = req.query["uuid"].orEmpty().trim()
+            if (phoneUuid.isNotBlank()) db.documentDao().getDocumentByUuid(phoneUuid)?.let { return HttpResponse.json(docJson(it, 0).toString(), 200) }
+            var doc = LibraryImporter.import(context, ops, tmp, name, req.query["category"].orEmpty())
+            if (phoneUuid.isNotBlank()) {
+                db.documentDao().setUuid(doc.id, phoneUuid)
+                val added = req.query["added"]?.toLongOrNull()?.takeIf { it in 1..System.currentTimeMillis() + 60_000 }
+                db.documentDao().getDocumentById(doc.id)?.let { cur -> doc = if (added != null) cur.copy(dateAdded = added).also { db.documentDao().updateDocument(it) } else cur }
+            }
             BibStore.seedFromFile(doc)
             req.query["folder"]?.toLongOrNull()?.let { fid -> FolderBooks.addParts(context, fid, listOf(doc.id)) }
             // Looks like an item already in the library (another edition or format)? Offer to attach it there.
