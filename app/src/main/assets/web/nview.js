@@ -292,7 +292,7 @@ function drawVault() {
       hits.slice(0, 200).map(n => {
         const where = [n.documentTitle, chapterOf(n), n.printedPageLabel ? 'p. ' + n.printedPageLabel : ''].filter(Boolean).join(' · ');
         const own = searchSnippet(n.userNotes, tree.terms, 240), quote = searchSnippet(n.highlightedText, tree.terms, 240);
-        return h('div', { class: 'nvhit' },
+        return h('div', { class: 'nvhit' }, noteThumb(notesCache.docs[n.documentId]),
           h('a', { class: 'nlink', href: `#/notes/n/${n.id}`, onclick: e => { e.preventDefault(); vault.results = false; go(`#/notes/n/${n.id}`); } }, searchSnippet(n.title, tree.terms, 200) || n.title || 'Untitled'),
           h('div', { class: 'muted nvhitwhere' }, searchSnippet(where, tree.terms, 300) || where),
           own ? h('div', { class: 'nvhittext' }, own) : null,
@@ -340,7 +340,7 @@ function drawVault() {
     const title = kind === 'b' ? bookTitle(curBook) : (curChap || 'No chapter');
     add(mid, crumbs(kind === 'c' ? crumb(bookTitle(curBook), `#/notes/b/${curBook}`) : null, title),
       h('h1', { class: 'nvtitle' }, kind === 'b' ? 'Notes on ' + title : title),
-      h('div', { class: 'nvprops' },
+      h('div', { class: 'nvhead' }, noteCover(notesCache.docs[curBook], () => { location.hash = `#/read/${curBook}`; }), h('div', { class: 'nvprops' },
         h('div', null, h('span', { class: 'label' }, 'Source'), h('span', null, h('a', { href: `#/book/${curBook}` }, bookTitle(curBook)))),
         bookAuthorsRow(curBook, go),
         kind === 'c' ? h('div', null, h('span', { class: 'label' }, 'Chapter number'), (() => {
@@ -354,7 +354,7 @@ function drawVault() {
               try { await api('note-pages', { method: 'PUT', json: { key: k, page: out } }); if (out) vault.pages[k] = out; else delete vault.pages[k]; drawVault(); } catch (e) { fail(e); }
             } }, 'change'));
         })()) : null,
-        h('div', null, h('span', { class: 'label' }, 'Notes'), h('span', null, String(notes.length)))),
+        h('div', null, h('span', { class: 'label' }, 'Notes'), h('span', null, String(notes.length))))),
       notes.length ? h('div', { class: 'nvacts', style: { margin: '0 0 10px' } },
         h('button', { class: 'btn', title: 'Everything on this page as a site in one HTML file, or as a PDF', onclick: () => exportNotesDialog({ kind, bookId: curBook, chap: curChap }) }, 'Export (HTML / PDF)…'),
         h('button', { class: 'btn', title: 'This page and all its notes as Markdown files, with the links between them, to unpack into your vault', onclick: () => obsidianZip(kind, curBook, curChap) }, 'Download for Obsidian (.zip)'),
@@ -435,6 +435,8 @@ function drawVault() {
         h('div', { class: 'muted', style: { fontSize: '13px', marginBottom: '8px' } }, 'Drag the rows by ⋮⋮ or use the arrows. A heading groups the notes below it.'), list);
       drawList();
     }
+  } else if (window.TABLETAPP && typeof tabletHome === 'function') {
+    tabletHome(mid, go);
   } else {
     add(mid, h('h1', { class: 'nvtitle' }, 'Notes'),
       h('p', { class: 'muted' }, 'Pick a book, a chapter or a note on the left. A book or chapter opens its overview page, which lists its notes as links.'),
@@ -447,7 +449,7 @@ function drawVault() {
       notesCache.list.length ? h('div', { class: 'nvacts' }, h('button', { class: 'btn', title: 'All your notes as a site in one HTML file, or as a PDF', onclick: () => exportNotesDialog({ kind: 'all' }) }, 'Export all notes (HTML / PDF)…'),
         h('button', { class: 'btn', title: 'Choose what goes out, with the people, concepts and books it links to: Markdown for Obsidian or a small website', onclick: () => knowExportDialog(null) }, 'Export with links (Markdown / HTML)…')) : null,
       h('div', { class: 'label', style: { marginTop: '18px' } }, 'Latest notes'),
-      notesCache.list.slice().sort((a, b) => b.created - a.created).slice(0, 15).map(n => h('div', { class: 'nvitem' }, linkTo(n), h('span', { class: 'muted' }, ' · ' + n.documentTitle))));
+      notesCache.list.slice().sort((a, b) => b.created - a.created).slice(0, 15).map(n => h('div', { class: 'nvitem withthumb' }, noteThumb(notesCache.docs[n.documentId]), linkTo(n), h('span', { class: 'muted' }, ' · ' + n.documentTitle))));
   }
   if (gNodes.length > 1) add(right, h('div', { class: 'label' }, 'Graph'), noteGraph(gNodes, gEdges, go));
   if (outline.length) add(right, h('div', { class: 'label', style: { marginTop: '14px' } }, 'Outline'),
@@ -626,6 +628,14 @@ function notePlaceLinks(n, d) {
   if (end > start) out.push(' – ', link(end, printed.length > 1 ? printed[printed.length - 1] : (printed.length ? '(PDF ' + end + ')' : end), false));
   if (printed.length) out.push(h('span', { class: 'muted' }, ` · PDF p. ${start}${end > start ? '–' + end : ''}`));
   return out;
+}
+
+/** A small cover (book cover, or an article's lead picture) at the start of a row in a list of notes. */
+function noteThumb(d) {
+  if (!d || d.placeholder) return null;
+  const img = h('img', { class: 'nvthumb', src: coverUrl(d), alt: '', loading: 'lazy', draggable: 'false' });
+  img.addEventListener('error', () => { img.style.visibility = 'hidden'; });
+  return img;
 }
 
 /** The source's cover beside a note's details (its first page when it has no cover); a click opens the book at the note. */

@@ -24,7 +24,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.DocumentEntity
 import com.example.ui.AddDocumentDialog
 import com.example.ui.AppNavSection
-import com.example.ui.HighlightsListScreen
 import com.example.ui.HomeScreen
 import com.example.ui.FolderPartBanner
 import com.example.ui.ReaderScreen
@@ -294,7 +293,13 @@ fun ReadMarkApp(
     var showAddDialog by remember { mutableStateOf(false) }
     var showWidgetManagerDialog by remember { mutableStateOf(false) }
     var isSettingsOpen by remember { mutableStateOf(false) }
-    var isHighlightsOpen by remember { mutableStateOf(false) }
+    // The notes view (its first page as a hash), or null when it is closed. It opens over the reader too.
+    var notesViewHash by remember { mutableStateOf<String?>(null) }
+    val notesAsked by com.example.ui.NotesViewNav.request.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(notesAsked) {
+        val h = notesAsked
+        if (h != null && notesViewHash == null) { notesViewHash = h; com.example.ui.NotesViewNav.request.value = null }
+    }
     // Edited volume whose chapter list is open (stays open behind the reader, so Back returns to it).
     var volumeDocId by remember { mutableStateOf<Long?>(null) }
     // Folder book whose chapter list is open (also stays open behind the reader).
@@ -312,6 +317,21 @@ fun ReadMarkApp(
     }
 
     when {
+        notesViewHash != null -> {
+            com.example.ui.NotesViewScreen(
+                startHash = notesViewHash!!,
+                onClose = { notesViewHash = null },
+                onOpenDocument = { docId, highlightId, page ->
+                    val doc = everyDocument.firstOrNull { it.id == docId }
+                    if (doc != null) {
+                        notesViewHash = null
+                        val hl = allHighlights.firstOrNull { it.id == highlightId && highlightId > 0 }
+                        viewModel.openDocument(doc, overridePage = page.takeIf { it >= 1 } ?: hl?.pageNumber, targetHighlight = hl)
+                    }
+                }
+            )
+        }
+
         activeDocument != null -> {
             val doc = activeDocument!!
             var readerPlace by remember(doc.id) { mutableStateOf(doc.currentPage to doc.totalPages) }
@@ -473,26 +493,6 @@ fun ReadMarkApp(
             )
         }
 
-        isHighlightsOpen -> {
-            BackHandler { isHighlightsOpen = false }
-            HighlightsListScreen(
-                highlights = allHighlights,
-                documents = everyDocument,
-                settings = settings,
-                onNavigateBack = { isHighlightsOpen = false },
-                onOpenDocumentAtPage = { doc, page, highlight ->
-                    isHighlightsOpen = false
-                    viewModel.openDocument(doc, overridePage = page, targetHighlight = highlight)
-                },
-                onUpdateHighlight = { updatedHighlight ->
-                    viewModel.updateHighlight(updatedHighlight)
-                },
-                onDeleteHighlight = { highlight ->
-                    viewModel.deleteHighlight(highlight)
-                }
-            )
-        }
-
         else -> {
             HomeScreen(
                 currentSection = currentSection,
@@ -522,7 +522,7 @@ fun ReadMarkApp(
                 onAddToFolderBook = { doc -> addToFolderDoc = doc },
                 onChangeCategory = { doc, cat -> viewModel.changeCategory(doc, cat) },
                 onNewFolderBook = { creatingFolderBook = true },
-                onOpenAllHighlights = { isHighlightsOpen = true },
+                onOpenAllHighlights = { notesViewHash = "#/notes" },
                 onAddDocumentClick = { showAddDialog = true },
                 onToggleBookWidgetPin = { doc ->
                     val willPin = !doc.isPinnedToWidget

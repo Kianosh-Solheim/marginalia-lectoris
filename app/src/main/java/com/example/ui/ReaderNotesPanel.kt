@@ -162,6 +162,9 @@ internal fun ReaderNotesPanel(
                             style = InkType.Meta.copy(color = rc.grey), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        // The note's own page in the notes view (links, mentions, graph); Back returns here.
+                        InkButton(label = "Page", onClick = { NotesViewNav.request.value = "#/notes/n/${h.id}" }, minHeight = 34.dp)
+                        Box(Modifier.width(6.dp))
                         InkButton(label = "Go to ›", onClick = { onGoTo(h) }, minHeight = 34.dp)
                     }
                 }
@@ -171,6 +174,10 @@ internal fun ReaderNotesPanel(
 
         Row(Modifier.padding(top = 8.dp)) {
             InkButton(label = "Export & Obsidian…", onClick = onOpenExport, minHeight = 40.dp)
+            highlights.firstOrNull()?.let { first ->
+                Box(Modifier.width(8.dp))
+                InkButton(label = "Notes view", onClick = { NotesViewNav.request.value = "#/notes/b/${first.documentId}" }, minHeight = 40.dp)
+            }
         }
     }
     }
