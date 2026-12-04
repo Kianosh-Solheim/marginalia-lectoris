@@ -296,6 +296,8 @@ fun ReadMarkApp(
     // The notes view (its first page as a hash), or null when it is closed. It opens over the reader too.
     var notesViewHash by remember { mutableStateOf<String?>(null) }
     val notesAsked by com.example.ui.NotesViewNav.request.collectAsStateWithLifecycle()
+    // The notes view is made ahead, a little after start, so it opens at once.
+    androidx.compose.runtime.LaunchedEffect(Unit) { kotlinx.coroutines.delay(5000); com.example.ui.NotesWeb.prewarm(context) }
     androidx.compose.runtime.LaunchedEffect(notesAsked) {
         val h = notesAsked
         if (h != null && notesViewHash == null) { notesViewHash = h; com.example.ui.NotesViewNav.request.value = null }

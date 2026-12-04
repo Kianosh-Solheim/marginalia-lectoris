@@ -4,14 +4,19 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -29,9 +34,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import com.example.server.MiniHttpServer
+import com.example.server.NotesServer
 import com.example.server.WebServer
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
@@ -44,81 +52,124 @@ object NotesViewNav {
 }
 
 /**
- * The notes view on the tablet: the web view's notes (tree, note pages, people, concepts, graph, export) in a
- * WebView signed in with the app's own token. tablet.js makes it a touch and pen place (drawers in portrait,
- * columns in landscape) and talks to the app through [Bridge]: close, open a book at a note, and hand over a
- * finished export to share or save.
+ * The notes view's page, kept for as long as the app runs: made once (ahead of time, see [prewarm]) and shown
+ * again at once on every later open, where it reloads the notes and goes to the page asked for. Its own files
+ * (scripts, styles) come straight from the app's assets; only the notes themselves go through [NotesServer].
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("StaticFieldLeak", "SetJavaScriptEnabled")
+object NotesWeb {
+    private var web: WebView? = null
+    var bridge: Bridge? = null
+        private set
+    /** True once the page has loaded and tablet.js answered. */
+    val ready = mutableStateOf(false)
+    val failed = mutableStateOf("")
+
+    /** Makes the page in the background, so the first open is quick too. */
+    suspend fun prewarm(context: Context) { runCatching { obtain(context.applicationContext) } }
+
+    suspend fun obtain(context: Context): Pair<WebView, Bridge> {
+        web?.let { w -> return w to bridge!! }
+        val app = context.applicationContext
+        val port = try { withContext(Dispatchers.IO) { NotesServer.port(app) } } catch (e: Exception) { failed.value = e.message ?: "The notes could not start."; throw e }
+        web?.let { w -> return w to bridge!! }
+        val b = Bridge(app)
+        val w = WebView(app).apply {
+            setBackgroundColor(android.graphics.Color.WHITE)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            // Never darkened by the system: the notes are black on white, as on paper.
+            lightOnly(settings)
+            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    // The page's own files: from the assets, without a trip through the server.
+                    val u = request.url
+                    if (request.method != "GET" || u.host != "127.0.0.1" || u.port != port) return null
+                    val path = (u.path ?: "/").trimStart('/')
+                    if (path.startsWith("api/") || path.isEmpty() || path.contains("..")) return null
+                    return runCatching {
+                        val type = MiniHttpServer.mimeFor(path)
+                        WebResourceResponse(type.substringBefore(';').trim(), if (type.contains("charset")) "utf-8" else null, app.assets.open("web/$path"))
+                    }.getOrNull()
+                }
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { ready.value = false }
+            }
+            addJavascriptInterface(b, "MLTablet")
+            val next = URLEncoder.encode("#/notes", "UTF-8")
+            loadUrl("http://127.0.0.1:$port/api/local-login?t=${WebServer.localToken}&next=$next")
+        }
+        web = w; bridge = b
+        return w to b
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun lightOnly(s: WebSettings) {
+    if (Build.VERSION.SDK_INT >= 33) s.isAlgorithmicDarkeningAllowed = false
+    else if (Build.VERSION.SDK_INT >= 29) s.forceDark = WebSettings.FORCE_DARK_OFF
+}
+
+/**
+ * The notes view on the tablet: the web view's notes (tree, note pages, people, concepts, graph, export), made
+ * a touch and pen place by tablet.js, which talks to the app through [Bridge].
+ */
 @Composable
 fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (docId: Long, highlightId: Long, page: Int) -> Unit) {
     val context = LocalContext.current
-    val running by WebServer.running
-    var port by remember { mutableStateOf(WebServer.port()) }
-    var waited by remember { mutableStateOf(false) }
-    var startedHere by remember { mutableStateOf(false) }
-    var web by remember { mutableStateOf<WebView?>(null) }
+    var view by remember { mutableStateOf<WebView?>(null) }
+    val ready by NotesWeb.ready
+    val failed by NotesWeb.failed
     LaunchedEffect(Unit) {
-        if (!WebServer.running.value) { WebServer.start(context); startedHere = true }
-        repeat(60) { if (WebServer.port() != null && WebServer.running.value) { port = WebServer.port(); return@LaunchedEffect }; delay(250) }
-        waited = true
+        val (w, b) = runCatching { NotesWeb.obtain(context) }.getOrNull() ?: return@LaunchedEffect
+        b.onClose = onClose; b.onOpen = onOpenDocument
+        view = w
     }
-    // The server was started only for this: stop it again when the notes view closes.
-    DisposableEffect(Unit) { onDispose { if (startedHere) WebServer.stop(context) } }
-    // Another page asked for while the notes view is open (from the reader's notes panel).
+    // Every open: fresh notes, and the page asked for.
+    LaunchedEffect(view, ready) {
+        val w = view ?: return@LaunchedEffect
+        if (ready) w.evaluateJavascript("window.tabletResume && tabletResume(" + org.json.JSONObject.quote(startHash.ifBlank { "#/notes" }) + ")", null)
+    }
     val asked by NotesViewNav.request.collectAsState()
-    LaunchedEffect(asked, web) {
+    LaunchedEffect(asked, view, ready) {
         val h = asked ?: return@LaunchedEffect
-        val w = web ?: return@LaunchedEffect
+        val w = view ?: return@LaunchedEffect
+        if (!ready) return@LaunchedEffect
         NotesViewNav.request.value = null
         w.evaluateJavascript("location.hash=" + org.json.JSONObject.quote(h), null)
     }
+    SideEffect { NotesWeb.bridge?.let { it.onClose = onClose; it.onOpen = onOpenDocument } }
     BackHandler {
-        val w = web
-        if (w == null) onClose() else w.evaluateJavascript("window.tabletBack ? (tabletBack(), 1) : MLTablet.close()", null)
+        val w = view
+        if (w == null || !ready) onClose() else w.evaluateJavascript("window.tabletBack ? (tabletBack(), 1) : MLTablet.close()", null)
     }
-    val bridge = remember { Bridge(context.applicationContext, onClose, onOpenDocument) }
-    SideEffect { bridge.onClose = onClose; bridge.onOpen = onOpenDocument }
     Box(Modifier.fillMaxSize().background(Color.White).statusBarsPadding().navigationBarsPadding()) {
-        val p = port
-        if (p == null || !running) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (waited) "The notes view could not start. Close it and try again." else "Opening the notes…", fontSize = 16.sp, color = Color.Black)
-            }
-        } else {
-            val next = URLEncoder.encode(startHash.ifBlank { "#/notes" }, "UTF-8")
-            val url = "http://127.0.0.1:$p/api/local-login?t=${WebServer.localToken}&next=$next"
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-                        webViewClient = WebViewClient()
-                        webChromeClient = WebChromeClient()
-                        addJavascriptInterface(bridge, "MLTablet")
-                        loadUrl(url)
-                        web = this
-                    }
-                },
-                onRelease = { web = null; it.destroy() },
-                modifier = Modifier.fillMaxSize()
-            )
+        val w = view
+        if (w != null) AndroidView(
+            factory = { (w.parent as? ViewGroup)?.removeView(w); w },
+            onRelease = { (it.parent as? ViewGroup)?.removeView(it) },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (w == null || !ready) Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
+            Text(if (failed.isNotBlank()) "The notes could not open: $failed" else "Opening the notes…", fontSize = 18.sp, color = Color.Black)
         }
     }
 }
 
 /** What the page may ask of the app. Calls come on a WebView thread; the UI work goes to the main thread. */
-private class Bridge(
-    private val context: Context,
-    var onClose: () -> Unit,
-    var onOpen: (Long, Long, Int) -> Unit,
-) {
+class Bridge(private val context: Context) {
+    var onClose: () -> Unit = {}
+    var onOpen: (Long, Long, Int) -> Unit = { _, _, _ -> }
     private val main = Handler(Looper.getMainLooper())
     private val files = ConcurrentHashMap<String, Pair<File, String>>()   // id → (file being written, mime type)
     private val ids = AtomicInteger()
 
     @JavascriptInterface fun close() { main.post { onClose() } }
+
+    /** The page is drawn: the "Opening…" cover can go. */
+    @JavascriptInterface fun ready() { main.post { NotesWeb.ready.value = true } }
 
     @JavascriptInterface fun openDoc(docId: Long, highlightId: Long, page: Int) { main.post { onOpen(docId, highlightId, page) } }
 

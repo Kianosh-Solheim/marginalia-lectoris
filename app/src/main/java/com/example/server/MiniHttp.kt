@@ -101,13 +101,14 @@ class MiniHttpServer(private val handler: (HttpRequest) -> HttpResponse) {
     var port: Int = 0
         private set
 
-    fun start(preferredPorts: List<Int>) {
+    /** Listens on the first free port of [preferredPorts]; [host] "127.0.0.1" keeps it to this tablet only. */
+    fun start(preferredPorts: List<Int>, host: String = "0.0.0.0") {
         var lastError: Exception? = null
         for (p in preferredPorts) {
             try {
                 val s = ServerSocket()
                 s.reuseAddress = true
-                s.bind(java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), p), 64)
+                s.bind(java.net.InetSocketAddress(InetAddress.getByName(host), p), 64)
                 socket = s
                 port = s.localPort
                 break

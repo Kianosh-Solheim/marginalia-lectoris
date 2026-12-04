@@ -20,14 +20,38 @@ if (TABLETAPP) (function tabletMode() {
   const body = document.body;
   body.classList.add('tabletapp', 'eink');
   localSet('ml.notesView', 'vault');
-  const land = matchMedia('(orientation: landscape)');
+  // Always black on white, as on paper, whatever the system's dark mode says.
+  localSet('ml.theme', 'light'); applyTheme();
+  // Landscape or portrait, from the page's own size (it is made ahead of time, before it has a size).
+  const land = { matches: false };
+  let lastLand = null;
   const setLand = () => {
+    if (!innerWidth || !innerHeight) return;
+    land.matches = innerWidth > innerHeight;
+    if (land.matches === lastLand) return;
+    lastLand = land.matches;
     body.classList.toggle('tl-land', land.matches);
     body.classList.toggle('tl-rightpin', land.matches && localGet('ml.tabRight', '0') === '1');
-    body.classList.remove('tl-left', 'tl-right');
+    body.classList.remove('tl-left', 'tl-right', 'tl-lefthide');
   };
   setLand();
-  if (land.addEventListener) land.addEventListener('change', setLand); else land.addListener(setLand);
+  window.addEventListener('resize', setLand);
+
+  // Tell the app when the notes are drawn, so it can take away its "Opening…" cover.
+  let told = false;
+  const tell = () => { if (told) return; told = true; try { MLTablet.ready(); } catch (_) {} };
+  const draw0 = drawVault;
+  drawVault = function () { const r = draw0.apply(this, arguments); if (vault && vault.idx) tell(); return r; };
+  setTimeout(tell, 8000);   // even if the notes did not load: the page shows what went wrong
+  // Opened again: fresh notes (written in the reader meanwhile), at the page asked for.
+  let loadedAt = Date.now();
+  window.tabletResume = async function (hash) {
+    setLand();
+    body.classList.remove('tl-left', 'tl-right');
+    if (Date.now() - loadedAt > 3000 && vault && vault.idx) { loadedAt = Date.now(); try { await loadVault(); } catch (e) { console.warn(e); } }
+    stack.length = 0;
+    if (location.hash === hash) route(); else location.hash = hash;
+  };
 
   // ---- where pages go
   const stack = [];
