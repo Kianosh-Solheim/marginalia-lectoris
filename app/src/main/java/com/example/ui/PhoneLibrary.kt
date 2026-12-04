@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -121,6 +122,8 @@ fun PhoneLibrary(
     var filter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
     var open by remember { mutableStateOf<String?>(null) }
+    // "Photograph a page" of a physical book: "" = choose the book first.
+    var capture by remember { mutableStateOf<String?>(null) }
     val shown = items.filter {
         (filter == "all" || (filter == "here" && it.here) || (filter == "audio" && it.hasAudio)) &&
             (query.isBlank() || it.title.contains(query, true) || it.author.contains(query, true))
@@ -133,6 +136,7 @@ fun PhoneLibrary(
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SquareButton(onClick = onMenu, label = "Menu") { Icon(Icons.Default.Menu, null, tint = PInk) }
                 Text("Library", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = PInk, modifier = Modifier.weight(1f))
+                if (paired) SquareButton(onClick = { capture = "" }, label = "Photograph a page of a physical book") { Icon(Icons.Default.PhotoCamera, null, tint = PInk) }
                 TabletChip(paired, reachable, lastSync, onClick = { if (paired) TabletLink.syncSoon(context, 0) else onOpenSettings() })
             }
             Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(44.dp).border(1.5.dp, PInk).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -177,8 +181,9 @@ fun PhoneLibrary(
     open?.let { key ->
         val item = items.firstOrNull { it.key == key }
         if (item == null) open = null
-        else PhoneBookPage(item, away, onDismiss = { open = null }, onOpenDocument = { open = null; onOpenDocument(it) })
+        else PhoneBookPage(item, away, onDismiss = { open = null }, onOpenDocument = { open = null; onOpenDocument(it) }, onCapture = { capture = it })
     }
+    capture?.let { uuid -> PageCaptureFlow(bookUuid = uuid.ifBlank { null }, onDismiss = { capture = null }) }
 }
 
 @Composable
@@ -292,7 +297,7 @@ private fun clockOf(ms: Long): String { val s = ms / 1000; return if (s >= 3600)
 
 /** A book's page: its place, Listen / Read, and what of it is on this phone, with downloads and removal. */
 @Composable
-private fun PhoneBookPage(item: ShelfItem, away: Boolean, onDismiss: () -> Unit, onOpenDocument: (DocumentEntity) -> Unit) {
+private fun PhoneBookPage(item: ShelfItem, away: Boolean, onDismiss: () -> Unit, onOpenDocument: (DocumentEntity) -> Unit, onCapture: (String) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf("") }
@@ -346,6 +351,10 @@ private fun PhoneBookPage(item: ShelfItem, away: Boolean, onDismiss: () -> Unit,
                     }
                     if (doc != null) BigButton("Read", filled = !item.audioHere, Modifier.weight(1f)) { onOpenDocument(doc) }
                     else BigButton(if (away) "Download when home" else "Download", filled = true, Modifier.weight(1f), enabled = !away && busy.isBlank()) { download(withAudio = r?.audiobook == true) }
+                }
+                if (r != null && r.physical) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(listOfNotNull("Physical book", r.location.ifBlank { null }, if (r.pages > 0) "${r.pages} page${if (r.pages == 1) "" else "s"} photographed" else null).joinToString(" · "), fontSize = 13.sp, color = PGrey)
+                    BigButton("Photograph a page", filled = true, Modifier.fillMaxWidth()) { onCapture(r.uuid) }
                 }
                 if (busy.isNotBlank()) Text(busy, fontSize = 13.sp, color = PInk, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
                 CompanionBookLine(item.key, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))

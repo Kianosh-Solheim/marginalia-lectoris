@@ -97,7 +97,9 @@ object Dispatches {
         val app = context.applicationContext
         val db = AppDatabase.getInstance(app)
         val ops = LibraryOps(app)
-        val due = db.documentDao().getAllDocumentsSnapshot().filter { isDispatch(it) && expiresAt(it) <= now }
+        // On a phone paired with a tablet, a dispatch already sent to the tablet is the tablet's to expire or keep
+        // (its notes are there too); the phone follows at its next sync (TabletLink.mirrorDispatches).
+        val due = db.documentDao().getAllDocumentsSnapshot().filter { isDispatch(it) && expiresAt(it) <= now && !TabletLink.knows(app, it.uuid) }
         for (d in due) {
             runCatching {
                 if (db.highlightDao().getHighlightsListForDocument(d.id).isNotEmpty()) keep(app, d)

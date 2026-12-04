@@ -40,7 +40,9 @@ object TabletLink {
     data class Offer(val code: String, val tabletId: String, val tabletName: String, val urls: List<String>)
     data class Remote(
         val id: Long, val uuid: String, val title: String, val author: String, val fileType: String, val size: Long, val audiobook: Boolean,
-        val progress: Double = 0.0, val place: String = "", val coverVersion: Long = 0, val category: String = ""
+        val progress: Double = 0.0, val place: String = "", val coverVersion: Long = 0, val category: String = "",
+        /** A printed book on a shelf at home, its pages photographed on the phone; [location]: where it is kept. */
+        val physical: Boolean = false, val location: String = "", val pages: Int = 0
     )
 
     /** One line for the settings: when it last synced, or why it couldn't. */
@@ -67,7 +69,8 @@ object TabletLink {
         .filter { !it.optBoolean("folder") && !it.optBoolean("placeholder") && it.optString("uuid").isNotBlank() }
         .map { Remote(it.getLong("id"), it.getString("uuid"), it.optString("title"), it.optString("displayAuthor", it.optString("author")), it.optString("fileType"),
             it.optLong("size"), it.optBoolean("audiobook"), it.optDouble("progress", 0.0).let { p -> if (p.isNaN()) 0.0 else p },
-            it.optString("chapter").ifBlank { it.optString("placeLabel") }, it.optLong("coverVersion"), it.optString("category")) }
+            it.optString("chapter").ifBlank { it.optString("placeLabel") }, it.optLong("coverVersion"), it.optString("category"),
+            it.optBoolean("physical"), it.optString("locationLabel"), it.optInt("physicalPages")) }
 
     fun link(ctx: Context): Link? {
         val p = prefs(ctx)
@@ -127,7 +130,7 @@ object TabletLink {
         // Kept (small fields only) for showing the library away from home.
         val keep = JSONArray()
         for (i in 0 until a.length()) a.getJSONObject(i).let { d ->
-            keep.put(JSONObject().apply { listOf("id", "uuid", "title", "author", "displayAuthor", "fileType", "size", "audiobook", "progress", "chapter", "placeLabel", "coverVersion", "category", "folder", "placeholder").forEach { k -> if (d.has(k)) put(k, d.get(k)) } })
+            keep.put(JSONObject().apply { listOf("id", "uuid", "title", "author", "displayAuthor", "fileType", "size", "audiobook", "progress", "chapter", "placeLabel", "coverVersion", "category", "folder", "placeholder", "physical", "locationLabel", "physicalPages").forEach { k -> if (d.has(k)) put(k, d.get(k)) } })
         }
         prefs(ctx).edit().putString("remoteList", keep.toString()).apply()
         return parseRemote(a).also { list -> remember(ctx, list); remoteBooks.value = list }
@@ -140,6 +143,14 @@ object TabletLink {
     }
 
     private fun remoteIds(ctx: Context) = runCatching { JSONObject(prefs(ctx).getString("remoteIds", "{}")!!) }.getOrDefault(JSONObject())
+
+    /** True when the item with this uuid is also on the paired tablet (downloaded from it, or sent to it). */
+    fun knows(ctx: Context, uuid: String): Boolean = uuid.isNotBlank() && link(ctx) != null && remoteIds(ctx).has(uuid)
+
+    private fun rememberId(ctx: Context, uuid: String, id: Long) {
+        val m = remoteIds(ctx); m.put(uuid, id)
+        prefs(ctx).edit().putString("remoteIds", m.toString()).apply()
+    }
 
     /** Books here that came from the tablet: uuid → local book ID. */
     suspend fun downloaded(ctx: Context): Map<String, Long> = withContext(Dispatchers.IO) { downloadedNow(ctx) }
@@ -307,17 +318,27 @@ object TabletLink {
                     }
                 }
             }
-            val notes = syncNotes(app, ids.keys().asSequence().toList(), offset)
+            // Dispatches saved on this phone go to the tablet, which keeps their seven days and their notes from now on.
+            val dispatched = runCatching { sendDispatches(app, offset) }.onFailure { Log.w("TabletLink", "Dispatches not sent", it) }.getOrDefault(0)
+            // Pages of physical books photographed here (and books made here), to the tablet.
+            val pages = runCatching { sendCaptures(app) }.onFailure { Log.w("TabletLink", "Pages not sent", it) }.getOrDefault(0 to 0)
+            val notes = syncNotes(app, remoteIds(app).keys().asSequence().toList(), offset)
             val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())
             val parts = listOfNotNull(
                 if (sent > 0) "$sent place${if (sent == 1) "" else "s"} sent" else null,
                 if (taken > 0) "$taken place${if (taken == 1) "" else "s"} from the tablet" else null,
                 if (notes.first > 0) "${notes.first} note${if (notes.first == 1) "" else "s"} sent" else null,
-                if (notes.second > 0) "${notes.second} note change${if (notes.second == 1) "" else "s"} from the tablet" else null
+                if (notes.second > 0) "${notes.second} note change${if (notes.second == 1) "" else "s"} from the tablet" else null,
+                if (dispatched > 0) "$dispatched dispatch${if (dispatched == 1) "" else "es"} sent" else null,
+                if (pages.first > 0) "${pages.first} page${if (pages.first == 1) "" else "s"} sent" else null,
+                if (pages.second > 0) "${pages.second} to decide on the tablet (taken before)" else null
             )
             setStatus(app, "Synced at $time" + if (parts.isEmpty()) "." else parts.joinToString(", ", ": ", "."))
             reachable.value = true; lastSyncAt.value = System.currentTimeMillis(); prefs(app).edit().putLong("lastSyncAt", lastSyncAt.value).apply()
-            runCatching { remoteLibraryNow(app) }
+            runCatching { remoteLibraryNow(app) }.onSuccess { list ->
+                runCatching { mirrorDispatches(app, list) }
+                runCatching { refreshPhysical(app, list) }
+            }
         } catch (e: HttpError) {
             setStatus(app, if (e.code == 401) "The tablet no longer knows this phone. Pair it again." else "Sync failed: ${e.message}")
         } catch (e: Exception) {
@@ -346,6 +367,103 @@ object TabletLink {
         return (push.getJSONArray("highlights").length() + push.getJSONArray("deleted").length()) to r.total
     }
 
+    // ------------------------------------------------------------------------------- dispatches from the phone
+
+    /** Sends the dispatches saved on this phone that the tablet does not have yet. Returns how many went. */
+    private suspend fun sendDispatches(ctx: Context, offset: Long): Int {
+        val dao = AppDatabase.getInstance(ctx).documentDao()
+        val ids = remoteIds(ctx)
+        var sent = 0
+        for (d in dao.getAllDocumentsSnapshot()) {
+            if (!Dispatches.isDispatch(d) || d.uuid.isBlank() || ids.has(d.uuid)) continue
+            val f = File(d.filePath)
+            if (!f.isFile || f.length() > 60L * 1024 * 1024) continue
+            val path = "/api/upload?name=" + java.net.URLEncoder.encode(f.name, "UTF-8") + "&category=DISPATCH&uuid=" +
+                java.net.URLEncoder.encode(d.uuid, "UTF-8") + "&added=" + (d.dateAdded + offset)
+            val r = JSONObject(callBytes(ctx, path, "POST", f.readBytes()))
+            rememberId(ctx, d.uuid, r.getLong("id"))
+            sent++
+        }
+        return sent
+    }
+
+    /**
+     * The tablet owns a dispatch's seven days: when it is gone there, it goes here too (its notes are on the
+     * tablet); when it was kept there (moved to Articles), it is kept here too.
+     */
+    private suspend fun mirrorDispatches(ctx: Context, list: List<Remote>) {
+        if (list.isEmpty()) return
+        val byUuid = list.associateBy { it.uuid }
+        val dao = AppDatabase.getInstance(ctx).documentDao()
+        for (d in dao.getAllDocumentsSnapshot()) {
+            if (!Dispatches.isDispatch(d) || !knows(ctx, d.uuid)) continue
+            val r = byUuid[d.uuid]
+            when {
+                r == null -> { if (System.currentTimeMillis() >= Dispatches.expiresAt(d)) removeFromPhone(ctx, d.id) }
+                r.category.equals("ARTICLE", true) -> Dispatches.keep(ctx, d)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------- physical books
+
+    /** Makes the physical books made on this phone, then sends the photographed pages. Returns (sent, waiting for a decision). */
+    private suspend fun sendCaptures(ctx: Context): Pair<Int, Int> {
+        for (b in PageCapture.newBooks(ctx)) {
+            val body = JSONObject().put("uuid", b.uuid).put("title", b.title).put("author", b.author)
+                .put("location", JSONObject().put("room", b.room).put("shelf", b.shelf).put("note", b.note))
+            val r = JSONObject(call(ctx, "/api/physical", "POST", body.toString()))
+            rememberId(ctx, b.uuid, r.getLong("id"))
+            PageCapture.newBookMade(ctx, b.uuid)
+        }
+        var sent = 0; var pending = 0
+        for (q in PageCapture.queued(ctx)) {
+            val ids = remoteIds(ctx)
+            if (!ids.has(q.bookUuid)) { runCatching { remoteLibraryNow(ctx) } }
+            val rid = remoteIds(ctx).optLong(q.bookUuid, 0L).takeIf { it > 0 } ?: continue
+            val o = JSONObject(java.io.File(q.dir, "capture.json").readText())
+            val body = JSONObject().put("photo", android.util.Base64.encodeToString(PageCapture.photo(q).readBytes(), android.util.Base64.NO_WRAP))
+                .put("printed", q.printed).put("words", o.optJSONArray("words") ?: JSONArray()).put("w", o.optInt("w")).put("h", o.optInt("h"))
+                .put("capturedAt", q.capturedAt).put("captureId", q.id).put("mode", q.mode)
+            val r = JSONObject(callBytes(ctx, "/api/doc/$rid/physical/pages", "POST", body.toString().toByteArray()))
+            if (r.optString("result") == "pending") pending++ else sent++
+            r.optJSONObject("book")?.optJSONArray("pages")?.let { PageCapture.saveKnownPages(ctx, q.bookUuid, it) }
+            PageCapture.remove(ctx, q)
+        }
+        return sent to pending
+    }
+
+    /** The pages of the tablet's physical books, with small photos, so a page taken again is spotted here even away from home. */
+    private fun refreshPhysical(ctx: Context, list: List<Remote>) {
+        var fetched = 0
+        for (r in list.filter { it.physical }) {
+            val o = runCatching { JSONObject(call(ctx, "/api/doc/${r.id}/physical")) }.getOrNull() ?: continue
+            val pages = o.optJSONArray("pages") ?: JSONArray()
+            PageCapture.saveKnownPages(ctx, r.uuid, pages)
+            for (i in 0 until pages.length()) {
+                if (fetched >= 300) return
+                val pid = pages.optJSONObject(i)?.optString("id").orEmpty()
+                if (pid.isBlank()) continue
+                if (PageCapture.cachedThumb(ctx, r.uuid, pid) != null) continue
+                val f = PageCapture.thumbFile(ctx, r.uuid, pid)
+                val tmp = File(f.parentFile, f.name + ".part")
+                runCatching { fetchToFile(ctx, "/api/doc/${r.id}/physical/pages/$pid/photo?w=480", tmp) {}; tmp.renameTo(f); fetched++ }.onFailure { tmp.delete() }
+            }
+        }
+    }
+
+    /** Asks the tablet to make a physical book now (when it is reachable); null when it is not. */
+    suspend fun createPhysicalNow(ctx: Context, b: PageCapture.NewBook): Remote? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("uuid", b.uuid).put("title", b.title).put("author", b.author)
+                .put("location", JSONObject().put("room", b.room).put("shelf", b.shelf).put("note", b.note))
+            val r = JSONObject(call(ctx, "/api/physical", "POST", body.toString()))
+            rememberId(ctx, b.uuid, r.getLong("id"))
+            PageCapture.newBookMade(ctx, b.uuid)
+            remoteLibraryNow(ctx).firstOrNull { it.uuid == b.uuid }
+        }.getOrNull()
+    }
+
     private fun shifted(c: JSONObject, by: Long): JSONObject {
         val h = c.optJSONArray("highlights") ?: JSONArray(); val d = c.optJSONArray("deleted") ?: JSONArray()
         for (i in 0 until h.length()) h.getJSONObject(i).let { o ->
@@ -369,6 +487,21 @@ object TabletLink {
         for (url in l.urls) {
             try { return http(url, path, method, body, l.key).also { good(ctx, l, url) } }
             catch (e: HttpError) { throw e } catch (e: Exception) { last = e }
+        }
+        throw last ?: IllegalStateException("The tablet has no address.")
+    }
+
+    /** A request with a large body (a file, a photo), trying the tablet's addresses in turn. */
+    private fun callBytes(ctx: Context, path: String, method: String, body: ByteArray, connectTimeoutMs: Int = 8000): String {
+        val l = link(ctx) ?: throw IllegalStateException("Not paired with a tablet.")
+        var last: Exception? = null
+        for (url in l.urls) {
+            try {
+                return LanHttp.request(url, path, method, l.key, body, connectTimeoutMs).use { r ->
+                    if (r.code !in 200..299) throw HttpError(r.code, errorText(r))
+                    r.body.readBytes().toString(Charsets.UTF_8)
+                }.also { good(ctx, l, url) }
+            } catch (e: HttpError) { throw e } catch (e: Exception) { last = e }
         }
         throw last ?: IllegalStateException("The tablet has no address.")
     }

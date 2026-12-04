@@ -663,6 +663,8 @@ fun ReadMarkApp(
             },
             onSavedDirectly = { doc, message, openImmediately ->
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                // On a phone paired with a tablet, a dispatch goes to the tablet (which keeps its seven days and notes).
+                com.example.reader.TabletLink.syncSoon(context)
                 showAddDialog = false
                 onClearSharedRequest()
                 if (openImmediately) viewModel.openDocument(doc)

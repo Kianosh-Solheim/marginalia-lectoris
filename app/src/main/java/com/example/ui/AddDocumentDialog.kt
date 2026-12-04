@@ -792,6 +792,27 @@ fun AddDocumentDialog(
                     }
                 }
 
+                // A printed book on the shelf: no file to choose; its pages come from the phone's camera.
+                if (!isSharedImport) {
+                    var showPhysical by remember { mutableStateOf(false) }
+                    Text(
+                        text = "A printed book on your shelf? Add a physical book…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Black,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color.Black, RectangleShape)
+                            .clickable { showPhysical = true }
+                            .padding(12.dp)
+                            .testTag("add_physical_book")
+                    )
+                    if (showPhysical) NewPhysicalBookDialog(
+                        onDismiss = { showPhysical = false },
+                        onMade = { doc -> showPhysical = false; onSavedDirectly(doc, "Added the physical book “${doc.title}”. Photograph its pages with the phone.", false) }
+                    )
+                }
+
                 if (linkMode) {
                     Column(
                         modifier = Modifier

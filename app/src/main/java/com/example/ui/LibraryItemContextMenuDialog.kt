@@ -71,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -252,6 +253,18 @@ fun LibraryItemContextMenuDialog(
                     runCatching { com.example.reader.Recordings.list(context, document, settings).size }.getOrDefault(0)
                 }
                 if (showRecordings) RecordingsDialog(document) { showRecordings = false }
+                // A printed book on the shelf, its pages photographed on the phone.
+                val physicalChanges by com.example.reader.PhysicalBooks.changes.collectAsState()
+                val physical = remember(document.id, physicalChanges) { com.example.reader.PhysicalBooks.read(document) }
+                var showPhysical by remember { mutableStateOf(false) }
+                if (showPhysical) PhysicalBookDialog(document) { showPhysical = false }
+                if (physical != null) MenuGroup("Physical book", listOf(
+                    MenuTile(Icons.Default.Place, "Where it is & its pages",
+                        listOfNotNull(physical.location.label().ifBlank { "Where it is kept: not given yet" },
+                            "${physical.pages.size} page${if (physical.pages.size == 1) "" else "s"} photographed",
+                            if (physical.pending.isNotEmpty()) "${physical.pending.size} to decide on" else null).joinToString(" · "),
+                        "context_menu_physical") { showPhysical = true }
+                ))
 
                 MenuGroup("Export & share", listOf(
                     MenuTile(Icons.Default.Share, "Share", "The book file or its notes, to another app", "context_menu_share") { onShareClick() },

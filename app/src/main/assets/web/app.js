@@ -69,7 +69,7 @@ function isEpub(d) { const n = d.fileName || ''; if (/\.epub$/i.test(n)) return 
 function canRead(d) { return isPdf(d) || isEpub(d); }
 /** Dispatches: the temporary reading inbox (deleted after a week unless it has notes, then kept as an article). */
 function isDispatch(d) { return d && d.category === 'DISPATCH'; }
-function catLabel(d) { return d.category === 'ARTICLE' ? 'Article' : isDispatch(d) ? 'Dispatch' : 'Book'; }
+function catLabel(d) { return d.category === 'ARTICLE' ? 'Article' : isDispatch(d) ? 'Dispatch' : d.physical ? 'Physical book' : 'Book'; }
 function dispatchStatus(d) {
   const left = Math.max(0, Math.ceil(((d.expiresAt || (d.dateAdded + 7 * 864e5)) - Date.now()) / 864e5));
   const when = left === 0 ? 'today' : left === 1 ? 'in 1 day' : `in ${left} days`;
@@ -1942,6 +1942,7 @@ function renderShelf() {
   clear(toolbar).append(...[
     h('div', { class: 'label' }, `${docs.length} of ${state.docs.filter(d => !d.inFolder).length}`),
     h('button', { class: 'btn', onclick: () => newFolderBook() , title: 'One book made of several files, one per chapter' }, '+ New folder book'),
+    h('button', { class: 'btn', onclick: () => newPhysicalBook(), title: 'A printed book on your shelf: its pages are photographed with the phone' }, '+ Physical book'),
     h('div', { class: 'spacer' }),
     h('span', { class: 'label' }, 'Sort'),
     (() => {
@@ -2070,6 +2071,7 @@ function renderBook(main, d) {
     h('h1', null, d.title),
     h('div', { class: 'by' }, d.displayAuthor || d.author || 'Unknown author'),
     tags.length ? h('div', { class: 'tags' }, tags.map(t => h('span', { class: 'tag' }, '#' + t))) : null,
+    d.physical ? physicalBlock(d, again) : null,
     d.placeholder ? h('div', { class: 'phnote' }, h('b', null, 'Placeholder from Zotero. '),
       'The file is not on the tablet yet. Its details follow Zotero (changes there arrive when the Zotero tab is opened or refreshed), and what you change here is sent to Zotero. Notes and the Obsidian overview note work as for any book.') :
       d.zoteroSynced ? h('div', { class: 'muted', style: { fontSize: '12px', marginBottom: '8px' } }, 'Details kept in step with Zotero.') : null,
@@ -2203,6 +2205,102 @@ function folderDetailsDialog(title, init, onSave) {
         h('label', null, h('span', { class: 'label' }, 'Abstract (optional)'), s)),
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn fill', onclick: save }, 'Save')));
   });
+}
+
+// ------------------------------------------------------------------ physical books
+
+/** A printed book on the shelf: title, author and where it is kept. Its pages come from the phone's camera. */
+function newPhysicalBook() {
+  modal((box, close) => {
+    const f = { title: h('input', { placeholder: 'The book\'s title' }), author: h('input', { placeholder: 'Who wrote it' }),
+      room: h('input', { placeholder: 'e.g. Living room' }), shelf: h('input', { placeholder: 'e.g. Bookcase by the window, shelf 3' }), note: h('input', { placeholder: 'Anything else (optional)' }) };
+    const ok = h('button', { class: 'btn fill', onclick: async () => {
+      if (!f.title.value.trim()) { toast('Give the book a title'); return; }
+      ok.disabled = true;
+      try {
+        const d = await api('physical', { method: 'POST', json: { title: f.title.value, author: f.author.value, location: { room: f.room.value, shelf: f.shelf.value, note: f.note.value } } });
+        close(); toast('Physical book added. Photograph its pages with the phone.'); location.hash = `#/book/${d.id}`;
+      } catch (e) { ok.disabled = false; fail(e); }
+    } }, 'Add the book');
+    box.append(h('h2', null, 'New physical book'),
+      h('p', { class: 'muted', style: { marginTop: 0 } }, 'A printed book on your shelf. On the phone, Photograph a page and choose this book: the page appears here with its text ready to select, highlight and take notes on.'),
+      h('label', null, 'Title', f.title), h('label', null, 'Author', f.author),
+      h('div', { class: 'row', style: { gap: '8px' } }, h('label', { style: { flex: 1 } }, 'Room', f.room), h('label', { style: { flex: 1 } }, 'Shelf', f.shelf)),
+      h('label', null, 'Note', f.note),
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), ok));
+  });
+}
+
+/** On a physical book's page: where it is, how many pages, and photos waiting for a decision. */
+function physicalBlock(d, again) {
+  const where = d.locationLabel || 'Where it is kept: not given yet';
+  return h('div', { class: 'physical' },
+    h('div', null, h('b', null, 'On the shelf: '), where),
+    h('div', { class: 'muted' }, `${d.physicalPages || 0} page${d.physicalPages === 1 ? '' : 's'} photographed`,
+      d.physicalPending ? h('span', { class: 'pend' }, ` · ${d.physicalPending} taken again, to decide on`) : null),
+    h('button', { class: 'btn', onclick: () => physicalDialog(d, again) }, d.physicalPending ? 'Compare and decide…' : 'Where it is & pages…'));
+}
+
+/**
+ * A physical book's place and pages: change where it is kept; for a page photographed again (same printed
+ * number), the earlier and the new photo side by side, then replace (notes stay), keep both, give the right
+ * number or discard; and the pages so far, whose numbers can be corrected.
+ */
+async function physicalDialog(d, onChanged) {
+  let b;
+  try { b = await api(`doc/${d.id}/physical`); } catch (e) { fail(e); return; }
+  const photo = (id, w) => h('img', { class: 'pgphoto', loading: 'lazy', src: `/api/doc/${d.id}/physical/pages/${encodeURIComponent(id)}/photo?w=${w}`, alt: 'Photo of the page' });
+  let changed = false;
+  modal((box, close) => {
+    box.style.width = '880px';
+    const body = h('div');
+    const run = async (path, opts) => {
+      try { b = await api(`doc/${d.id}/physical${path}`, opts); changed = true; draw(); toast('Saved'); } catch (e) { fail(e); }
+    };
+    function draw() {
+      clear(body);
+      const loc = b.location || {};
+      const room = h('input', { value: loc.room || '', placeholder: 'e.g. Living room' }), shelf = h('input', { value: loc.shelf || '', placeholder: 'e.g. Shelf 3' }), note = h('input', { value: loc.note || '', placeholder: 'Anything else' });
+      body.append(h('h3', null, 'Where it is kept'),
+        h('div', { class: 'row', style: { gap: '8px', alignItems: 'flex-end' } },
+          h('label', { style: { flex: 1 } }, 'Room', room), h('label', { style: { flex: 1 } }, 'Shelf', shelf), h('label', { style: { flex: 1 } }, 'Note', note),
+          h('button', { class: 'btn', onclick: () => run('', { method: 'PUT', json: { location: { room: room.value, shelf: shelf.value, note: note.value } } }) }, 'Save')));
+      if ((b.pending || []).length) {
+        body.append(h('h3', null, `Taken again? ${b.pending.length} to decide on`),
+          h('p', { class: 'muted' }, 'These photos have the number of a page already in the book. The number is read from the photo and may be wrong, so compare them first.'));
+        b.pending.forEach(p => {
+          const other = h('input', { placeholder: 'e.g. 43', style: { width: '90px' } });
+          body.append(h('div', { class: 'pgcompare' },
+            h('div', { class: 'pgpair' },
+              h('figure', null, h('figcaption', null, 'In the book · page ', (p.existing && p.existing.printed) || '?'), p.existing ? photo(p.existing.id, 600) : h('div', { class: 'muted' }, '(no longer in the book)')),
+              h('figure', null, h('figcaption', null, 'New photo · read as page ', p.printed || '?'), photo(p.id, 600))),
+            h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
+              h('button', { class: 'btn fill', onclick: () => run(`/pending/${p.id}`, { method: 'POST', json: { action: 'replace' } }) }, 'Replace (notes stay)'),
+              h('button', { class: 'btn', onclick: () => run(`/pending/${p.id}`, { method: 'POST', json: { action: 'both' } }) }, 'Keep both'),
+              h('span', { class: 'muted' }, 'or it is page'), other,
+              h('button', { class: 'btn', onclick: () => { if (!other.value.trim()) { toast('Type the page number'); return; } run(`/pending/${p.id}`, { method: 'POST', json: { action: 'renumber', printed: other.value } }); } }, 'Save as that page'),
+              h('span', { class: 'spacer' }),
+              h('button', { class: 'btn quiet danger', onclick: () => run(`/pending/${p.id}`, { method: 'POST', json: { action: 'discard' } }) }, 'Discard the new one'))));
+        });
+      }
+      const pages = b.pages || [];
+      body.append(h('h3', null, pages.length ? `${pages.length} page${pages.length === 1 ? '' : 's'} photographed` : 'No pages yet'));
+      if (!pages.length) body.append(h('p', { class: 'muted' }, 'On the phone: Library → the camera button (Photograph a page), then choose this book.'));
+      const grid = h('div', { class: 'pggrid' });
+      pages.forEach(p => {
+        const num = h('input', { value: p.printed || '', placeholder: 'no.', style: { width: '64px' } });
+        grid.append(h('div', { class: 'pgcell' },
+          h('a', { href: `#/read/${d.id}?page=${p.pdfPage}`, onclick: () => close(), title: 'Read this page' }, photo(p.id, 240)),
+          h('div', { class: 'row', style: { gap: '4px' } }, num,
+            h('button', { class: 'btn quiet', title: 'Correct the page number', onclick: () => { if (num.value.trim() !== (p.printed || '')) run(`/pages/${p.id}`, { method: 'PATCH', json: { printed: num.value } }); } }, '✓'),
+            h('button', { class: 'btn quiet danger', title: 'Take this page out of the book', onclick: () => confirmBox('Remove this page?', 'Its photo is taken out of the book. Notes made on it stay in the notes list.', 'Remove', () => run(`/pages/${p.id}`, { method: 'DELETE' })) }, '×'))));
+      });
+      body.append(grid);
+    }
+    box.append(h('h2', null, d.title, h('span', { class: 'muted', style: { fontSize: '13px', fontWeight: 'normal', marginLeft: '8px' } }, 'Physical book')), body,
+      h('div', { class: 'foot' }, h('button', { class: 'btn fill', onclick: close }, 'Close')));
+    draw();
+  }, () => { if (changed && onChanged) onChanged(); });
 }
 
 function newFolderBook(withParts) {
