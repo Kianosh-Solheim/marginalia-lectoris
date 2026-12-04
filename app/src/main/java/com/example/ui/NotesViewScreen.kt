@@ -79,6 +79,10 @@ object NotesWeb {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
+            // The page says how wide it is laid out (800 in portrait, 1067 in landscape) and is scaled to the screen.
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.setSupportZoom(false)
             // Never darkened by the system: the notes are black on white, as on paper.
             lightOnly(settings)
             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
