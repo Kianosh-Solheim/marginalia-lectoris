@@ -172,6 +172,7 @@ async function loadVault() {
   notesCache = { docs: Object.fromEntries(lib.map(d => [d.id, d])), list: all.highlights || [] };
   vault.idx = noteIndex(notesCache.list);
   try { vault.pages = await api('note-pages'); } catch (_) { vault.pages = vault.pages || {}; }
+  try { vault.ink = await api('note-ink'); } catch (_) { vault.ink = vault.ink || {}; }   // notes with handwriting (ink.js)
   // People, concepts and freehand notes (know.js); the notes view works without them.
   try { await loadKnow(); } catch (e) { console.warn(e); }
 }
@@ -294,7 +295,8 @@ function drawVault() {
         const own = searchSnippet(n.userNotes, tree.terms, 240), quote = searchSnippet(n.highlightedText, tree.terms, 240);
         return h('div', { class: 'nvhit' }, noteThumb(notesCache.docs[n.documentId]),
           h('a', { class: 'nlink', href: `#/notes/n/${n.id}`, onclick: e => { e.preventDefault(); vault.results = false; go(`#/notes/n/${n.id}`); } }, searchSnippet(n.title, tree.terms, 200) || n.title || 'Untitled'),
-          h('div', { class: 'muted nvhitwhere' }, searchSnippet(where, tree.terms, 300) || where),
+          h('div', { class: 'muted nvhitwhere' }, searchSnippet(where, tree.terms, 300) || where,
+            vault.ink && vault.ink['h' + n.id] && tree.terms.some(t => norm(vault.ink['h' + n.id]).includes(t)) ? h('span', { class: 'inkfound' }, 'found in handwriting') : null),
           own ? h('div', { class: 'nvhittext' }, own) : null,
           quote ? h('div', { class: 'nvhittext quote' }, quote) : null,
           splitTags(n.tags).some(t => tree.terms.some(x => norm(t).includes(x))) ? h('div', { class: 'tags' }, splitTags(n.tags).map(t => h('span', { class: 'tag' }, '#' + t))) : null);
@@ -313,6 +315,7 @@ function drawVault() {
         noteAboutRow(cur, go))),
       cur.highlightedText ? h('blockquote', { class: 'nvquote', style: { borderLeftColor: cur.colorHex || '#000' } }, cur.highlightedText) : null,
       cur.userNotes ? h('div', { class: 'nvtext' }, noteBody(cur.userNotes, cur, vault.idx, go)) : h('div', { class: 'muted nvtext' }, 'No text of your own on this note yet. Press Edit to write some; type [[ to link to another note.'),
+      vault.ink && vault.ink['h' + cur.id] && typeof inkFold === 'function' ? inkFold('h' + cur.id) : null,
       h('div', { class: 'acts nvacts' },
         h('button', { class: 'btn fill', onclick: () => editNote(cur, async (_, deleted) => { if (deleted) { await loadVault(); vaultGo(chapHref); } else vaultReload(); }) }, 'Edit'),
         d && canRead(d) ? h('button', { class: 'btn', onclick: openIt }, 'Show in book') : null,

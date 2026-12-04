@@ -55,6 +55,7 @@ if (TABLETAPP) (function tabletMode() {
     setLand();
     body.classList.remove('tl-left', 'tl-right');
     if (Date.now() - loadedAt > 3000 && vault && vault.idx) { loadedAt = Date.now(); try { await loadVault(); } catch (e) { console.warn(e); } }
+    if (!hash) { route(); return; }   // back from a note opened here: stay on this page
     stack.length = 0;
     if (location.hash === hash) route(); else location.hash = hash;
   };
@@ -73,6 +74,15 @@ if (TABLETAPP) (function tabletMode() {
       const back = stack.length ? stack[stack.length - 1] : '#/notes';
       history.replaceState(null, '', back);
       try { MLTablet.openDoc(+m[2], +(p.get('hl') || 0), +(p.get('page') || p.get('pos') || -1)); } catch (e) { console.warn(e); }
+      return;
+    }
+    // A note on a passage opens the app's own note page, where the pen writes; "?web=1" keeps this page
+    // (links, mentions and graph, opened from there).
+    const nm = hash.match(/^#\/notes\/n\/(\d+)(\?(.*))?$/);
+    if (nm && !/(^|&)web=1/.test(nm[3] || '') && typeof MLTablet.openNote === 'function') {
+      history.replaceState(null, '', stack.length ? stack[stack.length - 1] : '#/notes');
+      try { MLTablet.openNote(+nm[1]); } catch (e) { console.warn(e); }
+      if (!vault || !vault.idx) return orig();
       return;
     }
     if (!notesHash(hash)) { history.replaceState(null, '', '#/notes'); }
