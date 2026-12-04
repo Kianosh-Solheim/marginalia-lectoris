@@ -701,9 +701,34 @@ function coverGraph(nodes, edges, go, opts = {}) {
   const svg = el('svg', { class: 'kgraph' + (opts.small ? ' small' : ''), viewBox: `${vb.x} ${vb.y} ${vb.w} ${vb.h}` });
   const defs = el('defs'); const cp = el('clipPath', { id: 'kgcirc', clipPathUnits: 'objectBoundingBox' }); put(cp, el('circle', { cx: .5, cy: .5, r: .5 })); put(defs, cp); put(svg, defs);
   const lines = el('g', { class: 'kgedges' });
-  E.forEach(([a, b, t]) => put(lines, el('line', { x1: P[a].x, y1: P[a].y, x2: P[b].x, y2: P[b].y, class: 'kge ' + (t || '') })));
+  E.forEach(([a, b, t]) => put(lines, el('line', { x1: P[a].x, y1: P[a].y, x2: P[b].x, y2: P[b].y, class: 'kge ' + (t || ''), 'data-a': a, 'data-b': b })));
   put(svg, lines);
   const short = s => s.length > 26 ? s.slice(0, 24) + '…' : s;
+  // On the tablet a tap selects: its neighbours stay black, the rest turns grey, and a panel offers to open it.
+  const tapSelect = !!window.TABLETAPP && !opts.small, gs = [];
+  let panel = null;
+  const neighbours = i => { const s = new Set([i]); E.forEach(([a, b]) => { if (a === i) s.add(b); if (b === i) s.add(a); }); return s; };
+  const unselect = () => {
+    svg.classList.remove('focus', 'only'); gs.forEach(g => g.classList.remove('sel', 'near'));
+    lines.querySelectorAll('line').forEach(l => l.classList.remove('near'));
+    if (panel) { panel.remove(); panel = null; }
+  };
+  const select = i => {
+    unselect();
+    const near = neighbours(i), n = nodes[i];
+    svg.classList.add('focus');
+    near.forEach(k => gs[k].classList.add(k === i ? 'sel' : 'near'));
+    lines.querySelectorAll('line').forEach(l => { if (+l.dataset.a === i || +l.dataset.b === i) l.classList.add('near'); });
+    const kindName = { doc: 'Book or article', person: 'Person', concept: 'Concept', note: 'Freehand note', page: 'Overview page' }[n.kind] || 'Note';
+    let only = false;
+    const onlyBtn = h('button', { class: 'btn', onclick: () => { only = !only; svg.classList.toggle('only', only); onlyBtn.textContent = only ? 'Show everything' : 'Only its neighbourhood'; } }, 'Only its neighbourhood');
+    panel = h('div', { class: 'kgpanel' },
+      h('div', { class: 'kgpanelname' }, h('b', null, n.label), h('span', { class: 'muted' }, ` · ${kindName} · ${near.size - 1} linked`)),
+      h('div', { class: 'kgpanelacts' },
+        n.href ? h('button', { class: 'btn fill', onclick: () => go(n.href) }, 'Open') : null, onlyBtn,
+        h('button', { class: 'btn quiet', onclick: unselect }, 'Close')));
+    if (svg.parentNode) svg.parentNode.append(panel);
+  };
   nodes.forEach((n, i) => {
     const g = el('g', { class: 'kgn ' + n.kind + (n.main ? ' main' : ''), transform: `translate(${P[i].x},${P[i].y})` });
     const big = n.main ? 1.35 : 1;
@@ -725,7 +750,9 @@ function coverGraph(nodes, edges, go, opts = {}) {
       const t = el('text', { y: 3.5, 'text-anchor': 'middle', class: 'kglabel' }); t.textContent = label; put(g, t);
     }
     const tt = el('title'); tt.textContent = n.label + (n.sub ? ' · ' + n.sub : ''); put(g, tt);
-    if (n.href && !n.main) g.addEventListener('click', () => { if (!svg.dataset.moved) go(n.href); });
+    gs.push(g);
+    if (tapSelect) g.addEventListener('click', e => { e.stopPropagation(); if (!svg.dataset.moved) select(i); });
+    else if (n.href && !n.main) g.addEventListener('click', () => { if (!svg.dataset.moved) go(n.href); });
     put(svg, g);
   });
   // Move and zoom by changing what part of the drawing is shown.
@@ -734,13 +761,31 @@ function coverGraph(nodes, edges, go, opts = {}) {
   if (!opts.small) {
     svg.addEventListener('wheel', e => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoom(e.deltaY > 0 ? 1.2 : 1 / 1.2, vb.x + (e.clientX - r.left) / r.width * vb.w, vb.y + (e.clientY - r.top) / r.height * vb.h); }, { passive: false });
     let drag = null;
-    svg.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, vb: Object.assign({}, vb) }; delete svg.dataset.moved; });
+    // Two fingers pinch to zoom; one finger (or the mouse) moves.
+    const touches = new Map(); let pinch = null;
+    const spread = () => { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+    svg.style.touchAction = 'none';
+    svg.addEventListener('pointerdown', e => {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size === 2) { pinch = Object.assign(spread(), { vb: Object.assign({}, vb) }); drag = null; svg.dataset.moved = '1'; return; }
+      drag = { x: e.clientX, y: e.clientY, vb: Object.assign({}, vb) }; delete svg.dataset.moved;
+    });
+    const lift = e => { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; };
+    svg.addEventListener('pointercancel', e => { lift(e); drag = null; });
+    if (tapSelect) svg.addEventListener('click', () => { if (!svg.dataset.moved) unselect(); });
     svg.addEventListener('pointermove', e => {
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && touches.size === 2) {
+        const s = spread(), r = svg.getBoundingClientRect(), k = pinch.d / Math.max(10, s.d);
+        const cx = pinch.vb.x + (pinch.x - r.left) / r.width * pinch.vb.w, cy = pinch.vb.y + (pinch.y - r.top) / r.height * pinch.vb.h;
+        vb = { x: cx - (cx - pinch.vb.x) * k - (s.x - pinch.x) / r.width * pinch.vb.w * k, y: cy - (cy - pinch.vb.y) * k - (s.y - pinch.y) / r.height * pinch.vb.h * k, w: pinch.vb.w * k, h: pinch.vb.h * k };
+        set(); return;
+      }
       if (!drag) return; const r = svg.getBoundingClientRect(), dx = (e.clientX - drag.x) / r.width * vb.w, dy = (e.clientY - drag.y) / r.height * vb.h;
       if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 6) { svg.dataset.moved = '1'; if (!svg.hasPointerCapture(e.pointerId)) svg.setPointerCapture(e.pointerId); }
       if (svg.dataset.moved) { vb.x = drag.vb.x - dx; vb.y = drag.vb.y - dy; set(); }
     });
-    svg.addEventListener('pointerup', () => { drag = null; setTimeout(() => delete svg.dataset.moved, 0); });
+    svg.addEventListener('pointerup', e => { lift(e); drag = null; if (!touches.size) setTimeout(() => delete svg.dataset.moved, 0); });
     return h('div', { class: 'kgwrap' }, svg, h('div', { class: 'kgzoom' },
       h('button', { class: 'btn', title: 'Zoom in', onclick: () => zoom(1 / 1.4) }, '+'), h('button', { class: 'btn', title: 'Zoom out', onclick: () => zoom(1.4) }, '−'),
       h('button', { class: 'btn', title: 'Show all', onclick: () => { vb = Object.assign({}, box0); set(); } }, 'Fit')));
