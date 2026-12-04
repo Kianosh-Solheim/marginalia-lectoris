@@ -298,6 +298,13 @@ fun ReadMarkApp(
     val notesAsked by com.example.ui.NotesViewNav.request.collectAsStateWithLifecycle()
     // The notes view is made ahead, a little after start, so it opens at once.
     androidx.compose.runtime.LaunchedEffect(Unit) { kotlinx.coroutines.delay(5000); com.example.ui.NotesWeb.prewarm(context) }
+    // The native note page (writing with the pen), over the notes view or the reader.
+    var noteWriteId by remember { mutableStateOf<Long?>(null) }
+    val noteAsked by com.example.ui.NoteWriteNav.request.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(noteAsked) {
+        val id = noteAsked
+        if (id != null) { noteWriteId = id; com.example.ui.NoteWriteNav.request.value = null }
+    }
     androidx.compose.runtime.LaunchedEffect(notesAsked) {
         val h = notesAsked
         if (h != null && notesViewHash == null) { notesViewHash = h; com.example.ui.NotesViewNav.request.value = null }
@@ -319,10 +326,29 @@ fun ReadMarkApp(
     }
 
     when {
+        noteWriteId != null && allHighlights.any { it.id == noteWriteId } -> {
+            val hl = allHighlights.first { it.id == noteWriteId }
+            val doc = everyDocument.firstOrNull { it.id == hl.documentId }
+            val titles = remember(allHighlights) { allHighlights.map { it.title }.filter { it.isNotBlank() }.distinct() }
+            com.example.ui.NoteWriteScreen(
+                note = hl,
+                document = doc,
+                otherTitles = titles,
+                onSave = { viewModel.updateHighlight(it) },
+                onClose = { noteWriteId = null },
+                onOpenBook = {
+                    noteWriteId = null; notesViewHash = null
+                    if (doc != null) viewModel.openDocument(doc, overridePage = hl.pageNumber, targetHighlight = hl)
+                },
+                onOpenWeb = { noteWriteId = null; notesViewHash = "#/notes/n/${hl.id}?web=1" }
+            )
+        }
+
         notesViewHash != null -> {
             com.example.ui.NotesViewScreen(
                 startHash = notesViewHash!!,
                 onClose = { notesViewHash = null },
+                onOpenNote = { id -> notesViewHash = ""; noteWriteId = id },
                 onOpenDocument = { docId, highlightId, page ->
                     val doc = everyDocument.firstOrNull { it.id == docId }
                     if (doc != null) {

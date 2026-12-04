@@ -2062,3 +2062,16 @@ body.tabletapp.tl-land.tl-lefthide .nvleft { display: none; }
 .tlgroup label { display: flex; align-items: center; gap: 12px; flex: 1; font-size: 16px; }
 .tlsend { display: flex; gap: 10px; flex-wrap: wrap; }
 @media (orientation: portrait) { .tlchoices { grid-template-columns: 1fr; } .tlchoice { border-right: 0; border-bottom: 1px solid var(--ink); } .tlchoice:last-child { border-bottom: 0; } }
+
+/* Handwriting in notes (ink.js) */
+.inkpad { margin: 6px 0 4px; }
+.inkcanvas { display: block; width: 100%; height: 190px; border: 1.5px solid var(--ink); background: #fff; touch-action: none; cursor: crosshair; }
+.inksay { font-size: 13px; margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.inkfold { margin: 14px 0; }
+.inkhead { border: 1px solid var(--ink); background: var(--paper); color: var(--ink); font-family: var(--mono); font-size: 13px; font-weight: 700; padding: 8px 12px; cursor: pointer; }
+.inklines { margin-top: 8px; }
+.inkline { padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.inksvg { display: block; width: 100%; height: auto; max-height: 220px; background: #fff; }
+.inksvg path { fill: none; stroke: #000; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+html[data-theme="dark"] .inksvg { filter: invert(1); background: transparent; }
+.inkfound { margin-left: 8px; font-family: var(--mono); font-size: 11px; border: 1px solid var(--ink); padding: 1px 5px; color: var(--ink); }

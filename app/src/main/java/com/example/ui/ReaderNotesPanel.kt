@@ -162,8 +162,8 @@ internal fun ReaderNotesPanel(
                             style = InkType.Meta.copy(color = rc.grey), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        // The note's own page in the notes view (links, mentions, graph); Back returns here.
-                        InkButton(label = "Page", onClick = { NotesViewNav.request.value = "#/notes/n/${h.id}" }, minHeight = 34.dp)
+                        // The note's own page, to write in with the pen; Back returns here.
+                        InkButton(label = "Page", onClick = { NoteWriteNav.request.value = h.id }, minHeight = 34.dp)
                         Box(Modifier.width(6.dp))
                         InkButton(label = "Go to ›", onClick = { onGoTo(h) }, minHeight = 34.dp)
                     }

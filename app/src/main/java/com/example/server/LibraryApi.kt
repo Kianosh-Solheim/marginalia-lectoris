@@ -174,6 +174,32 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             s.firstOrNull() == "zotero" -> return zoteroApi.route(req, s.drop(1))
             s.firstOrNull() == "gcal" -> return gcalRoute(req, s.drop(1))
             s.firstOrNull() == "writing" -> return writingApi.route(req, s.drop(1))
+            // Handwriting kept with notes (NoteInk): ?key=h12 for one note, no key for the index used by search.
+            s == listOf("note-ink") && m == "GET" -> {
+                val key = req.query["key"].orEmpty()
+                val out = if (key.isBlank()) com.example.reader.NoteInk.index(context)
+                    else com.example.reader.NoteInk.read(context, key) ?: JSONObject().put("key", key).put("lines", JSONArray())
+                return HttpResponse.json(out.toString()).header("Cache-Control", "no-store")
+            }
+            s == listOf("note-ink") && (m == "PUT" || m == "POST") -> {
+                val key = req.query["key"].orEmpty()
+                require(com.example.reader.NoteInk.validKey(key)) { "Bad key" }
+                val lines = JSONObject(req.bodyText(16 * 1024 * 1024)).optJSONArray("lines") ?: JSONArray()
+                if (m == "PUT") com.example.reader.NoteInk.write(context, key, lines) else com.example.reader.NoteInk.append(context, key, lines)
+                return HttpResponse.json(JSONObject().put("ok", true).toString())
+            }
+            // Handwriting from the web view (a pen or touch screen there) read on the tablet, Norwegian and English.
+            s == listOf("ink", "recognize") && m == "POST" -> {
+                val b = JSONObject(req.bodyText(8 * 1024 * 1024))
+                val arr = b.getJSONArray("strokes")
+                val strokes = (0 until arr.length()).map { i -> val a = arr.getJSONArray(i); FloatArray(a.length()) { a.getDouble(it).toFloat() } }
+                val r = com.example.reader.InkRecognizer.recognize(context, strokes, b.optDouble("w", 800.0).toFloat(), b.optDouble("h", 200.0).toFloat(), b.optString("before"))
+                return HttpResponse.json(JSONObject().put("text", r.text).put("lang", r.lang).put("altText", r.altText).put("altLang", r.altLang).toString())
+            }
+            s == listOf("ink", "lang") && m == "PUT" -> {
+                com.example.reader.InkRecognizer.setPreferred(context, JSONObject(req.bodyText()).optString("lang"))
+                return HttpResponse.json(JSONObject().put("ok", true).toString())
+            }
             // The arrangement of the overview pages in the notes view (headings and the order of the notes), by page key.
             s == listOf("note-pages") && m == "GET" -> return HttpResponse.json(notePagesFile().let { if (it.isFile) it.readText() else "{}" })
             s == listOf("note-pages") && m == "PUT" -> {

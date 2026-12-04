@@ -2850,6 +2850,7 @@ function editNote(n, onSaved, opts = {}) {
         if (hasPage && pg.value.trim() !== (n.printedPageLabel || '').trim()) json.printedPageLabel = pg.value.trim();
         const r = await api(`highlight/${n.id}`, { method: 'PATCH', json });
         Object.assign(n, r);
+        if (typeof inkKeep === 'function') await inkKeep('h' + n.id, inkp);   // handwriting written here (ink.js)
         const moved = await retitleLinks(old, r.title, n.id);
         if (typeof andThen === 'function') { tagCache = null; await andThen(r); close(); return; }
         if (moved) toast(`Note saved · ${moved} link${moved === 1 ? '' : 's'} to it updated`, 2500); tagCache = null; close(); toast('Note saved'); onSaved && onSaved(r);
@@ -2857,10 +2858,17 @@ function editNote(n, onSaved, opts = {}) {
     };
     body.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); });
     linkComplete(body);
+    // Writing by hand (a pen or touch screen): a pad under the text, read on the tablet (ink.js).
+    let inkp = null;
+    const inkBox = h('div');
+    const inkBtn = typeof inkPad === 'function' ? h('button', { class: 'btn quiet', type: 'button', title: 'Write with a pen, a finger or the mouse; each line is read (Norwegian and English) and put in at the cursor', onclick: () => {
+      if (inkp) { inkBox.hidden = !inkBox.hidden; return; }
+      inkp = inkPad(body); inkBox.append(inkp.el);
+    } }, '✎ Write by hand') : null;
     box.append(h('h2', null, opts.heading || 'Edit note'), opts.sub ? h('div', { class: 'muted', style: { marginTop: '-6px', marginBottom: '8px' } }, opts.sub) : null, h('div', { class: 'fields' },
       h('div', { class: 'quote' }, n.highlightedText),
       h('div', { class: 'dfield' }, h('span', { class: 'label' }, 'Title'), withMic(t, { oneLine: true })),
-      h('div', { class: 'dfield' }, h('span', { class: 'label' }, 'Note'), withMic(body)),
+      h('div', { class: 'dfield' }, h('span', { class: 'label' }, 'Note'), withMic(body)), inkBtn, inkBox,
       hasPage ? h('label', null, h('span', { class: 'label' }, 'Printed page' + (n.pageManual ? ' · typed in by you' : '')), h('div', { class: 'row', style: { gap: '8px', alignItems: 'center' } }, pg,
         n.pdfPages || /pdf/i.test(n.fileType || '') ? h('span', { class: 'muted', style: { fontSize: '12px' } }, 'PDF p. ' + (n.pdfPages || n.pageNumber)) : null)) : null,
       h('div', { class: 'tagwrap' }, h('span', { class: 'label' }, 'Tags'), g._widget),
@@ -3980,12 +3988,19 @@ function noteDialog(ctx, sel, color, onDone) {
     } }, 'Continue on next page ›') : null;
     body.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); });
     linkComplete(body);
+    // Writing by hand (a pen or touch screen): a pad under the text, read on the tablet (ink.js).
+    let inkp = null;
+    const inkBox = h('div');
+    const inkBtn = typeof inkPad === 'function' ? h('button', { class: 'btn quiet', type: 'button', title: 'Write with a pen, a finger or the mouse; each line is read (Norwegian and English) and put in at the cursor', onclick: () => {
+      if (inkp) { inkBox.hidden = !inkBox.hidden; return; }
+      inkp = inkPad(body); inkBox.append(inkp.el);
+    } }, '✎ Write by hand') : null;
     box.append(h('h2', null, 'New note'), h('div', { class: 'fields' },
       quote,
       h('div', { class: 'label' }, sel.where || ''),
       pg ? h('div', { class: 'row', style: { flexDirection: 'row', gap: '8px', alignItems: 'center' } }, h('span', { class: 'label' }, 'Printed page'), pg, h('span', { class: 'muted', style: { fontSize: '12px' } }, sel.printed ? 'Correct it if it is wrong.' : 'Not known — write it in if you like.')) : null,
       h('div', { class: 'dfield' }, h('span', { class: 'label' }, 'Title'), withMic(t, { oneLine: true })),
-      h('div', { class: 'dfield' }, h('span', { class: 'label' }, 'Note'), withMic(body)),
+      h('div', { class: 'dfield' }, h('span', { class: 'label' }, 'Note'), withMic(body)), inkBtn, inkBox,
       h('div', { class: 'tagwrap' }, h('span', { class: 'label' }, 'Tags'), g._widget),
       h('div', null, h('div', { class: 'label', style: { marginBottom: '4px' } }, 'Colour'), swatches(color, c => { color = c; localSet('ml.color', c); }))),
       h('div', { class: 'foot' }, ...[h('span', { class: 'muted', style: { marginRight: 'auto', fontSize: '12px' } }, 'Ctrl+Enter saves'),

@@ -121,20 +121,21 @@ private fun lightOnly(s: WebSettings) {
  * a touch and pen place by tablet.js, which talks to the app through [Bridge].
  */
 @Composable
-fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (docId: Long, highlightId: Long, page: Int) -> Unit) {
+fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (docId: Long, highlightId: Long, page: Int) -> Unit, onOpenNote: (Long) -> Unit = {}) {
     val context = LocalContext.current
     var view by remember { mutableStateOf<WebView?>(null) }
     val ready by NotesWeb.ready
     val failed by NotesWeb.failed
     LaunchedEffect(Unit) {
         val (w, b) = runCatching { NotesWeb.obtain(context) }.getOrNull() ?: return@LaunchedEffect
-        b.onClose = onClose; b.onOpen = onOpenDocument
+        b.onClose = onClose; b.onOpen = onOpenDocument; b.onNote = onOpenNote
         view = w
     }
     // Every open: fresh notes, and the page asked for.
     LaunchedEffect(view, ready) {
         val w = view ?: return@LaunchedEffect
-        if (ready) w.evaluateJavascript("window.tabletResume && tabletResume(" + org.json.JSONObject.quote(startHash.ifBlank { "#/notes" }) + ")", null)
+        // A blank start: stay on the page it was on (back from a note opened from it).
+        if (ready) w.evaluateJavascript("window.tabletResume && tabletResume(" + (if (startHash.isBlank()) "null" else org.json.JSONObject.quote(startHash)) + ")", null)
     }
     val asked by NotesViewNav.request.collectAsState()
     LaunchedEffect(asked, view, ready) {
@@ -144,7 +145,7 @@ fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (doc
         NotesViewNav.request.value = null
         w.evaluateJavascript("location.hash=" + org.json.JSONObject.quote(h), null)
     }
-    SideEffect { NotesWeb.bridge?.let { it.onClose = onClose; it.onOpen = onOpenDocument } }
+    SideEffect { NotesWeb.bridge?.let { it.onClose = onClose; it.onOpen = onOpenDocument; it.onNote = onOpenNote } }
     BackHandler {
         val w = view
         if (w == null || !ready) onClose() else w.evaluateJavascript("window.tabletBack ? (tabletBack(), 1) : MLTablet.close()", null)
@@ -166,6 +167,7 @@ fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (doc
 class Bridge(private val context: Context) {
     var onClose: () -> Unit = {}
     var onOpen: (Long, Long, Int) -> Unit = { _, _, _ -> }
+    var onNote: (Long) -> Unit = {}
     private val main = Handler(Looper.getMainLooper())
     private val files = ConcurrentHashMap<String, Pair<File, String>>()   // id → (file being written, mime type)
     private val ids = AtomicInteger()
@@ -174,6 +176,9 @@ class Bridge(private val context: Context) {
 
     /** The page is drawn: the "Opening…" cover can go. */
     @JavascriptInterface fun ready() { main.post { NotesWeb.ready.value = true } }
+
+    /** A note on a passage: opens the native note page (writing with the pen). */
+    @JavascriptInterface fun openNote(highlightId: Long) { main.post { onNote(highlightId) } }
 
     @JavascriptInterface fun openDoc(docId: Long, highlightId: Long, page: Int) { main.post { onOpen(docId, highlightId, page) } }
 
