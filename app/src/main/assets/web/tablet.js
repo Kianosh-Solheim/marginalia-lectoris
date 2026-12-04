@@ -25,9 +25,15 @@ if (TABLETAPP) (function tabletMode() {
   // Landscape or portrait, from the page's own size (it is made ahead of time, before it has a size).
   const land = { matches: false };
   let lastLand = null;
+  // The page is laid out 800 wide in portrait and 1067 in landscape (as drawn in the mock-ups), and the app
+  // scales that to the screen: the same proportions whatever the tablet's display size setting.
+  const vp = document.querySelector('meta[name=viewport]');
   const setLand = () => {
     if (!innerWidth || !innerHeight) return;
+    document.documentElement.style.setProperty('--tlvh', innerHeight + 'px');
     land.matches = innerWidth > innerHeight;
+    const want = `width=${land.matches ? 1067 : 800}, user-scalable=no`;
+    if (vp && vp.content !== want) vp.content = want;
     if (land.matches === lastLand) return;
     lastLand = land.matches;
     body.classList.toggle('tl-land', land.matches);

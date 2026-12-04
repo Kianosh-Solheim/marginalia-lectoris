@@ -1972,7 +1972,17 @@ body.tabletapp .nvtext { font-size: 18px; }
 body.tabletapp .nvquote { font-size: 19px; }
 body.tabletapp .tag { padding: 6px 10px; font-size: 14px; }
 body.tabletapp .kgzoom .btn { min-width: 48px; min-height: 48px; font-size: 20px; }
-body.tabletapp .kgraph { height: calc(100vh - 220px); }
+/* Heights from the screen's own size (--tlvh, set by tablet.js), not 100vh, which the app's page can get wrong */
+body.tabletapp .kgmid { padding-bottom: 0; }
+body.tabletapp .kgraph { height: calc(var(--tlvh, 100vh) - var(--tlbar) - 150px); min-height: 300px; }
+body.tabletapp .kgwrap { border: 0; border-top: 1px solid var(--ink); }
+body.tabletapp .modal { max-height: calc(var(--tlvh, 100vh) - 32px); width: 640px; font-size: 16px; }
+body.tabletapp .modal h2 { font-size: 24px; }
+body.tabletapp .modal input, body.tabletapp .modal textarea, body.tabletapp .modal select { font-size: 17px; min-height: 44px; }
+body.tabletapp .nvcrumbs { font-size: 14px; }
+body.tabletapp .nvprops { font-size: 15px; }
+body.tabletapp .nvprops > div { grid-template-columns: 90px 1fr; }
+body.tabletapp .muted { font-size: inherit; }
 body.tabletapp input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--ink); }
 
 /* Portrait: the side columns are drawers, with black tabs at the edges */
