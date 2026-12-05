@@ -297,7 +297,12 @@ fun ReadMarkApp(
     var notesViewHash by remember { mutableStateOf<String?>(null) }
     val notesAsked by com.example.ui.NotesViewNav.request.collectAsStateWithLifecycle()
     // The notes view is made ahead, a little after start, so it opens at once.
-    androidx.compose.runtime.LaunchedEffect(Unit) { kotlinx.coroutines.delay(5000); com.example.ui.NotesWeb.prewarm(context) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(5000); com.example.ui.NotesWeb.prewarm(context)
+        // The handwriting models too (tablets), so the first line written is read at once.
+        if (context.resources.configuration.smallestScreenWidthDp >= 600)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.example.reader.InkRecognizer.prefetch() }
+    }
     // The native note page (writing with the pen), over the notes view or the reader.
     var noteWriteId by remember { mutableStateOf<Long?>(null) }
     val noteAsked by com.example.ui.NoteWriteNav.request.collectAsStateWithLifecycle()
