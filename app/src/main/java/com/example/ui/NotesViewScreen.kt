@@ -24,6 +24,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -31,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
@@ -45,6 +49,7 @@ import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 /** Asks for the notes view to open at a page of its own (a hash such as "#/notes/n/12"). */
 object NotesViewNav {
@@ -61,9 +66,13 @@ object NotesWeb {
     private var web: WebView? = null
     var bridge: Bridge? = null
         private set
+    /** The native pen pad over the page's handwriting pad, while there is one. */
+    var pad: PenPadView? = null
     /** True once the page has loaded and tablet.js answered. */
     val ready = mutableStateOf(false)
     val failed = mutableStateOf("")
+    /** Where the page's handwriting pad is (CSS px: x, y, w, h, and the page's width), or null: a native pen pad goes over it. */
+    val penRect = mutableStateOf<FloatArray?>(null)
 
     /** Makes the page in the background, so the first open is quick too. */
     suspend fun prewarm(context: Context) { runCatching { obtain(context.applicationContext) } }
@@ -99,7 +108,7 @@ object NotesWeb {
                         WebResourceResponse(type.substringBefore(';').trim(), if (type.contains("charset")) "utf-8" else null, app.assets.open("web/$path"))
                     }.getOrNull()
                 }
-                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { ready.value = false }
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { ready.value = false; penRect.value = null }
             }
             addJavascriptInterface(b, "MLTablet")
             val next = URLEncoder.encode("#/notes", "UTF-8")
@@ -145,6 +154,7 @@ fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (doc
         NotesViewNav.request.value = null
         w.evaluateJavascript("location.hash=" + org.json.JSONObject.quote(h), null)
     }
+    DisposableEffect(Unit) { onDispose { NotesWeb.penRect.value = null } }
     SideEffect { NotesWeb.bridge?.let { it.onClose = onClose; it.onOpen = onOpenDocument; it.onNote = onOpenNote } }
     BackHandler {
         val w = view
@@ -157,6 +167,28 @@ fun NotesViewScreen(startHash: String, onClose: () -> Unit, onOpenDocument: (doc
             onRelease = { (it.parent as? ViewGroup)?.removeView(it) },
             modifier = Modifier.fillMaxSize()
         )
+        // Writing with the pen on the page: a native pad over the page's own, so the BOOX pen engine draws the ink
+        // at once; each stroke goes to the page in its own units, and the page reads it as before (ink.js).
+        val pen by NotesWeb.penRect
+        val r = pen
+        if (w != null && ready && r != null) {
+            val k = w.width / r[4]
+            AndroidView(
+                factory = { ctx -> PenPadView(ctx).also { v ->
+                    NotesWeb.pad = v
+                    v.onStroke = { s ->
+                        val kk = w.width / (NotesWeb.penRect.value?.get(4) ?: r[4])
+                        val sb = StringBuilder("window.inkNative&&inkNative([")
+                        var i = 0
+                        while (i + 2 < s.size) { if (i > 0) sb.append(','); sb.append(Math.round(s[i] / kk * 10) / 10.0).append(',').append(Math.round(s[i + 1] / kk * 10) / 10.0).append(',').append(s[i + 2].toLong()); i += 3 }
+                        w.evaluateJavascript(sb.append("])").toString(), null)
+                    }
+                } },
+                onRelease = { if (NotesWeb.pad === it) NotesWeb.pad = null },
+                modifier = Modifier
+                    .offset { IntOffset((r[0] * k).roundToInt(), (r[1] * k).roundToInt()) }
+                    .size(with(LocalDensity.current) { (r[2] * k).toDp() }, with(LocalDensity.current) { (r[3] * k).toDp() }))
+        }
         if (w == null || !ready) Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
             Text(if (failed.isNotBlank()) "The notes could not open: $failed" else "Opening the notes…", fontSize = 18.sp, color = Color.Black)
         }
@@ -179,6 +211,14 @@ class Bridge(private val context: Context) {
 
     /** A note on a passage: opens the native note page (writing with the pen). */
     @JavascriptInterface fun openNote(highlightId: Long) { main.post { onNote(highlightId) } }
+
+    /** The page's handwriting pad moved or closed ([on] false): the native pen pad follows it. */
+    @JavascriptInterface fun penPad(on: Boolean, x: Float, y: Float, w: Float, h: Float, pageWidth: Float) {
+        main.post { NotesWeb.penRect.value = if (on && w > 0 && h > 0 && pageWidth > 0) floatArrayOf(x, y, w, h, pageWidth) else null }
+    }
+
+    /** The page has read the strokes: the native pad is emptied. */
+    @JavascriptInterface fun penPadClear() { main.post { NotesWeb.pad?.clear() } }
 
     @JavascriptInterface fun openDoc(docId: Long, highlightId: Long, page: Int) { main.post { onOpen(docId, highlightId, page) } }
 

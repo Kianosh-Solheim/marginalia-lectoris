@@ -13,6 +13,7 @@ import com.google.mlkit.vision.digitalink.RecognitionContext
 import com.google.mlkit.vision.digitalink.WritingArea
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -58,8 +59,16 @@ object InkRecognizer {
         clients[lang]?.let { return it }
         val m = model(lang) ?: return null
         val manager = RemoteModelManager.getInstance()
-        if (!manager.isModelDownloaded(m).await()) manager.download(m, DownloadConditions.Builder().build()).await()
+        if (!manager.isModelDownloaded(m).await()) {
+            val ok = withTimeoutOrNull(90_000) { manager.download(m, DownloadConditions.Builder().build()).await(); true }
+            if (ok == null) error("The handwriting models could not be downloaded. Connect to the internet and try again.")
+        }
         return DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(m).build()).also { clients[lang] = it }
+    }
+
+    /** Downloads both models ahead of the first line written (at app start; quietly does nothing offline). */
+    suspend fun prefetch() {
+        runCatching { mutex.withLock { client("nb"); client("en") } }
     }
 
     /** Reads [strokes] (each x, y, t, x, y, t, …) written in an area [w]×[h]; [before] is the text just before, for context. */

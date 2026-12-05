@@ -62,12 +62,23 @@ function inkPad(ta) {
     g.strokeStyle = '#d4d4d8'; g.lineWidth = 1;
     for (let y = 48; y < cv.height / k; y += 48) { g.beginPath(); g.moveTo(0, y); g.lineTo(cv.width / k, y); g.stroke(); }
     g.strokeStyle = '#000'; g.lineWidth = 2.5; g.lineCap = 'round'; g.lineJoin = 'round';
-    strokes.concat(cur ? [cur] : []).forEach(s => { g.beginPath(); g.moveTo(s[0], s[1]); for (let i = 3; i + 1 < s.length; i += 3) g.lineTo(s[i], s[i + 1]); g.stroke(); });
+    strokes.concat(cur ? [cur] : []).forEach(s => drawOne(g, s));
+  };
+  const drawOne = (g, s) => { g.beginPath(); g.moveTo(s[0], s[1]); for (let i = 3; i + 1 < s.length; i += 3) g.lineTo(s[i], s[i + 1]); if (s.length === 3) g.lineTo(s[0] + 0.5, s[1] + 0.5); g.stroke(); };
+  // Only the newest piece of a stroke is drawn as it is written: a whole redraw per move is far too slow on e-ink.
+  const drawPiece = s => {
+    const n = s.length; if (n < 6) return;
+    const g = ctx(), k = devicePixelRatio || 1; g.setTransform(k, 0, 0, k, 0, 0);
+    g.strokeStyle = '#000'; g.lineWidth = 2.5; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(s[n - 6], s[n - 5]); g.lineTo(s[n - 3], s[n - 2]); g.stroke();
   };
   const at = e => { const r = cv.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * 10) / 10, Math.round((e.clientY - r.top) * 10) / 10, Date.now() - t0]; };
-  cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); clearTimeout(timer); cur = at(e); redraw(); });
-  cv.addEventListener('pointermove', e => { if (!cur) return; e.preventDefault(); cur.push(...at(e)); redraw(); });
-  const up = () => { if (!cur) return; if (cur.length >= 3) strokes.push(cur); cur = null; redraw(); clearTimeout(timer); timer = setTimeout(read, 1100); };
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); clearTimeout(timer); cur = at(e); });
+  cv.addEventListener('pointermove', e => {
+    if (!cur) return; e.preventDefault();
+    (e.getCoalescedEvents ? e.getCoalescedEvents() : [e]).forEach(c => { cur.push(...at(c)); drawPiece(cur); });
+  });
+  const up = () => { if (!cur) return; if (cur.length >= 3) { strokes.push(cur); if (cur.length === 3) { const g = ctx(); drawOne(g, cur); } } cur = null; clearTimeout(timer); timer = setTimeout(read, 1100); };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   // Written lines go at the cursor once you have put it somewhere in the text; before that, at the end.
   let placed = false;
@@ -107,6 +118,7 @@ function inkPad(ta) {
     try {
       const r = await api('ink/recognize', { method: 'POST', json: { strokes: mine, w: r0.width, h: r0.height, before: ta.value.slice(0, ta.selectionStart || 0).slice(-20) }, timeout: 120000 });
       strokes = strokes.filter(s => !mine.includes(s)); redraw();
+      if (native && !strokes.length) try { MLTablet.penPadClear(); } catch (_) {}
       if (!r.text) { clear(say).append('Could not read that. Try again a little larger.'); return; }
       const line = { text: r.text, lang: r.lang, w: r0.width, h: r0.height, at: Date.now(), strokes: mine };
       const put = insert(r.text);
@@ -115,6 +127,31 @@ function inkPad(ta) {
       show();
     } catch (e) { clear(say).append('Handwriting could not be read: ' + (e.message || e)); }
     finally { busy = false; }
+  }
+  // On the tablet the app lays its own pen pad over this one (the BOOX pen engine draws the ink at once) and
+  // hands each stroke here, in this canvas's units.
+  const native = typeof MLTablet !== 'undefined' && typeof MLTablet.penPad === 'function';
+  if (native) {
+    let sent = '', beat = 0, off = [0, 0];
+    const track = () => {
+      if (!cv.isConnected) { MLTablet.penPad(false, 0, 0, 0, 0, 0); clearInterval(tick); removeEventListener('scroll', track, true); if (window.inkNative === take) window.inkNative = null; return; }
+      const r = cv.getBoundingClientRect(), bar = document.querySelector('.tltop'), top = Math.max(r.top, bar ? bar.getBoundingClientRect().bottom : 0);
+      const bottom = Math.min(r.bottom, innerHeight), modal = document.querySelector('#modal-root .scrim');
+      const hidden = !cv.offsetParent || bottom - top < 40 || (modal && !modal.contains(cv)) || document.body.classList.contains('tl-left') || document.body.classList.contains('tl-right');
+      const key = hidden ? 'off' : [r.left, top, r.width, bottom - top, innerWidth].map(v => Math.round(v)).join(',');
+      if (key === sent && ++beat % 4) return;
+      sent = key; off = [r.left, top - r.top];
+      if (hidden) MLTablet.penPad(false, 0, 0, 0, 0, 0);
+      else MLTablet.penPad(true, r.left, top, r.width, bottom - top, innerWidth);
+    };
+    const take = arr => {
+      const s = []; for (let i = 0; i + 2 < arr.length; i += 3) s.push(Math.round((arr[i]) * 10) / 10, Math.round((arr[i + 1] + off[1]) * 10) / 10, arr[i + 2]);
+      if (s.length < 3) return;
+      strokes.push(s); drawOne(ctx(), s); clearTimeout(timer); timer = setTimeout(read, 1100);
+    };
+    window.inkNative = take;
+    const tick = setInterval(track, 250); addEventListener('scroll', track, true);
+    setTimeout(track, 30);
   }
   wrap.append(cv, say);
   setTimeout(size, 0); window.addEventListener('resize', size);

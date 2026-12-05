@@ -26,7 +26,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -133,7 +133,7 @@ fun NoteWriteScreen(
 
     // ---- the pen
     val strokes = remember { mutableStateListOf<FloatArray>() }
-    var current by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var pad by remember { mutableStateOf<PenPadView?>(null) }
     var areaW by remember { mutableFloatStateOf(1f) }
     var areaH by remember { mutableFloatStateOf(1f) }
     var penUpAt by remember { mutableLongStateOf(0L) }
@@ -148,6 +148,7 @@ fun NoteWriteScreen(
             val before = body.text.substring(0, body.selection.end.coerceIn(0, body.text.length))
             val r = InkRecognizer.recognize(context, mine, areaW, areaH, before)
             strokes.removeAll(mine)
+            if (strokes.isEmpty()) pad?.clear()
             if (r.text.isBlank()) { status = "Could not read that. Try again a little larger."; return }
             val at = (if (bodyTouched) body.selection.end else body.text.length).coerceIn(0, body.text.length)
             val sep = if (at > 0 && !body.text[at - 1].isWhitespace()) " " else ""
@@ -166,7 +167,7 @@ fun NoteWriteScreen(
     LaunchedEffect(penUpAt) {
         if (penUpAt == 0L) return@LaunchedEffect
         delay(1100)
-        if (current.isEmpty()) readPending()
+        if (System.currentTimeMillis() - penUpAt >= 1000) readPending()
     }
 
     fun swapLanguage() {
@@ -254,32 +255,17 @@ fun NoteWriteScreen(
                 Text("WRITE WITH THE PEN", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Grey, modifier = Modifier.weight(1f))
                 if (reading) Text("Reading…", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = InkBlack)
             }
-            Box(Modifier.fillMaxWidth().height(240.dp).border(1.5.dp, InkBlack).onSizeChanged { areaW = it.width.toFloat(); areaH = it.height.toFloat() }
-                .pointerInteropFilter { e ->
-                    val tool = e.getToolType(0)
-                    if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return@pointerInteropFilter false
-                    val t = (System.currentTimeMillis() - t0).toFloat()
-                    when (e.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> current = listOf(e.x, e.y, t)
-                        MotionEvent.ACTION_MOVE -> {
-                            val pts = ArrayList(current)
-                            for (i in 0 until e.historySize) pts.addAll(listOf(e.getHistoricalX(i), e.getHistoricalY(i), t))
-                            pts.addAll(listOf(e.x, e.y, t)); current = pts
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            if (tool != MotionEvent.TOOL_TYPE_ERASER && current.size >= 3) strokes.add(current.toFloatArray())
-                            current = emptyList(); penUpAt = System.currentTimeMillis()
-                        }
-                    }
-                    true
-                }) {
-                Canvas(Modifier.fillMaxSize()) {
-                    var y = 60.dp.toPx()
-                    while (y < size.height) { drawLine(Rule, Offset(0f, y), Offset(size.width, y), 1f); y += 60.dp.toPx() }
-                    (strokes + listOfNotNull(current.takeIf { it.size >= 3 }?.toFloatArray())).forEach { drawInk(this, it, 1f, 1f) }
-                }
-                if (strokes.isEmpty() && current.isEmpty()) Text("Write a line here. Pause, and it is added to your note.", fontSize = 15.sp, color = Grey, modifier = Modifier.align(Alignment.Center))
-            }
+            // The BOOX pen engine draws the ink as it is written (PenPadView); a finger still scrolls the page.
+            val hintText = "Write a line here. Pause, and it is added to your note."
+            AndroidView(
+                factory = { ctx -> PenPadView(ctx).also { v ->
+                    pad = v
+                    v.hint = hintText
+                    v.ruleEvery = 60f * ctx.resources.displayMetrics.density
+                    v.onStroke = { s -> if (s.size >= 3) { strokes.add(s); penUpAt = System.currentTimeMillis() } }
+                } },
+                modifier = Modifier.fillMaxWidth().height(240.dp).border(1.5.dp, InkBlack).onSizeChanged { areaW = it.width.toFloat(); areaH = it.height.toFloat() },
+                onRelease = { if (pad === it) pad = null })
             last?.let { l ->
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Read as ${if (l.line.lang == "nb") "Norwegian" else "English"}: “${l.line.text}”", fontSize = 14.sp, color = InkBlack, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

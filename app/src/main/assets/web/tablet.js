@@ -127,21 +127,42 @@ if (TABLETAPP) (function tabletMode() {
     if (focusSearch && vault && vault.searchEl) setTimeout(() => { vault.searchEl.focus(); vault.searchEl.select(); }, 30);
   };
   // A finger swiped in from an edge opens that drawer; swiped back, it closes. The pen never does.
+  // Touch events, not pointer ones: once the web view takes a sideways move as a scroll it cancels the
+  // pointer and the swipe's end is never seen. A sideways move that starts at an edge (or on an open
+  // drawer) is kept from scrolling, so it always arrives.
   let sw = null;
-  document.addEventListener('pointerdown', e => {
-    if (e.pointerType !== 'touch' || land.matches) { sw = null; return; }
-    const w = innerWidth, edge = 28;
-    sw = { x: e.clientX, y: e.clientY, from: e.clientX < edge ? 'left' : e.clientX > w - edge ? 'right' : null };
-  }, true);
-  document.addEventListener('pointerup', e => {
-    if (!sw || e.pointerType !== 'touch') return;
-    const dx = e.clientX - sw.x, dy = e.clientY - sw.y, s = sw; sw = null;
-    if (Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx)) return;
-    if (s.from === 'left' && dx > 0) tabletDrawer('left');
-    else if (s.from === 'right' && dx < 0) tabletDrawer('right');
+  let lastKind = 'touch';
+  document.addEventListener('pointerdown', e => { lastKind = e.pointerType; }, true);   // comes before touchstart
+  const isPen = t => lastKind === 'pen' || (t && t.touchType === 'stylus');
+  document.addEventListener('touchstart', e => {
+    if (land.matches || e.touches.length !== 1 || isPen(e.touches[0])) { sw = null; return; }
+    const t = e.touches[0], w = innerWidth, edge = 56;
+    const from = t.clientX < edge ? 'left' : t.clientX > w - edge ? 'right' : null;
+    const open = body.classList.contains('tl-left') || body.classList.contains('tl-right');
+    if (!from && !open) { sw = null; return; }
+    if (t.target && t.target.closest && t.target.closest('.inkcanvas, .kgraph, canvas')) { sw = null; return; }
+    sw = { x: t.clientX, y: t.clientY, from, side: null };
+  }, { capture: true, passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!sw || e.touches.length !== 1) return;
+    const t = e.touches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+    if (sw.side === null && Math.abs(dx) > 12) sw.side = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+    if (sw.side === 'y') { sw = null; return; }
+    if (sw.side === 'x' && e.cancelable) e.preventDefault();
+  }, { capture: true, passive: false });
+  const swEnd = e => {
+    if (!sw) return;
+    const t = e.changedTouches && e.changedTouches[0], s = sw; sw = null;
+    if (!t || s.side !== 'x') return;
+    const dx = t.clientX - s.x;
+    if (Math.abs(dx) < 50) return;
+    if (s.from === 'left' && dx > 0) { body.classList.remove('tl-right'); body.classList.add('tl-left'); }
+    else if (s.from === 'right' && dx < 0) { body.classList.remove('tl-left'); body.classList.add('tl-right'); }
     else if (body.classList.contains('tl-left') && dx < 0) body.classList.remove('tl-left');
     else if (body.classList.contains('tl-right') && dx > 0) body.classList.remove('tl-right');
-  }, true);
+  };
+  document.addEventListener('touchend', swEnd, true);
+  document.addEventListener('touchcancel', swEnd, true);
 
   // ---- Back
   window.tabletBack = function () {
