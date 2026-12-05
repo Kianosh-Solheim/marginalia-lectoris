@@ -256,20 +256,38 @@ function writingBlock(e, go, placeholder) {
     put(wrap, e.writing && e.writing.trim()
       ? h('div', { class: 'nvtext', ondblclick: edit, title: 'Double-click to edit' }, knowBody(e.writing, go))
       : h('div', { class: 'muted nvtext', style: { cursor: 'text' }, onclick: edit }, placeholder),
-      h('div', { class: 'nvacts', style: { margin: '8px 0 0' } }, h('button', { class: 'btn', onclick: edit }, e.writing ? 'Edit' : 'Write')));
+      h('div', { class: 'nvacts', style: { margin: '8px 0 0' } }, h('button', { class: 'btn', onclick: edit }, e.writing ? 'Edit' : 'Write'),
+        typeof inkPad === 'function' ? h('button', { class: 'btn', title: 'Write with the pen: each line is read (Norwegian and English) and put in the text', onclick: () => edit(true) }, '✎ Write by hand') : null),
+      vault.ink && vault.ink[inkKey] && typeof inkFold === 'function' ? inkFold(inkKey) : null);
   };
-  const edit = () => {
+  // Handwriting kept with this note (ink.js): "p-Name", "k-Name" or "f-Name".
+  const inkKey = { person: 'p', concept: 'k', note: 'f' }[e.kind] + '-' + e.name;
+  const edit = withPen => {
     clear(wrap);
     const ta = h('textarea', { rows: Math.max(8, Math.min(30, String(e.writing || '').split('\n').length + 3)), class: 'kedit' }); ta.value = e.writing || '';
+    // Writing by hand: a pad under the text; on the tablet it is open from the start, the pen being the way to write there.
+    let inkp = null; const inkBox = h('div');
+    const openPad = () => { if (inkp) { inkBox.hidden = !inkBox.hidden; return; } inkp = inkPad(ta); inkBox.append(inkp.el); };
     const save = async () => {
-      try { const r = await api(kPath(e), { method: 'PUT', json: { writing: ta.value } }); Object.assign(e, r); knowReplace(r); toast('Saved', 1200); show(); } catch (err) { fail(err); }
+      try {
+        const r = await api(kPath(e), { method: 'PUT', json: { writing: ta.value } }); Object.assign(e, r); knowReplace(r);
+        if (inkp && inkp.lines.length && typeof inkKeep === 'function') {
+          const n = inkp.lines.map(l => l.text).join(' ');
+          await inkKeep(inkKey, inkp);
+          if (vault.ink) vault.ink[inkKey] = ((vault.ink[inkKey] || '') + ' ' + n).trim();
+        }
+        toast('Saved', 1200); show();
+      } catch (err) { fail(err); }
     };
     ta.addEventListener('keydown', ev => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); save(); } if (ev.key === 'Escape') { ev.preventDefault(); show(); } });
     linkComplete(ta);
     put(wrap, typeof withMic === 'function' ? withMic(ta) : ta, h('div', { class: 'nvacts', style: { margin: '8px 0 0' } },
       h('button', { class: 'btn fill', onclick: save }, 'Save'), h('button', { class: 'btn', onclick: show }, 'Cancel'),
+      typeof inkPad === 'function' ? h('button', { class: 'btn quiet', type: 'button', title: 'Write with a pen, a finger or the mouse; each line is read (Norwegian and English) and put in at the cursor', onclick: openPad }, '✎ Write by hand') : null,
       h('span', { class: 'muted', style: { alignSelf: 'center', fontSize: '12px' } }, 'Ctrl+Enter saves · type [[ to link to a note, person or concept')));
-    setTimeout(() => ta.focus(), 20);
+    wrap.insertBefore(inkBox, wrap.lastChild);
+    if (typeof inkPad === 'function' && (withPen === true || document.body.classList.contains('tabletapp'))) openPad();
+    else setTimeout(() => ta.focus(), 20);
   };
   show();
   return wrap;
