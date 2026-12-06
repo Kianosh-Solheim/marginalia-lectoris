@@ -134,7 +134,10 @@ class PenPadView(context: Context) : View(context) {
     private var armed = false
     private val disarmNow = Runnable { disarm() }
     private fun arm() {
-        if (onyx == null || armed || paused || erasing || width <= 0 || height <= 0) return
+        if (armed || paused || erasing || width <= 0 || height <= 0 || !OnyxPen.isBoox()) return
+        // The engine itself is made only now: while it exists the BOOX may leave the rest of the window blank.
+        if (onyx == null) onyx = OnyxPen.create(this, penListener)
+        if (onyx == null) return
         armed = true
         onyx?.open(width, height, inkPaint.strokeWidth); updatePen()
     }
@@ -143,14 +146,14 @@ class PenPadView(context: Context) : View(context) {
         removeCallbacks(disarmNow); removeCallbacks(reopenNow)
         if (!armed) return
         armed = false
-        onyx?.close()
+        onyx?.close(); onyx = null
+        OnyxPen.showWindow(this)
         invalidate(); rootView?.invalidate()
     }
     private fun wrote() { removeCallbacks(disarmNow); postDelayed(disarmNow, 1500) }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (onyx == null) onyx = OnyxPen.create(this, penListener)
         viewTreeObserver.addOnPreDrawListener(moved)
     }
 
@@ -224,7 +227,7 @@ class PenPadView(context: Context) : View(context) {
             }
             return true
         }
-        if (onyx != null && armed) return true   // the BOOX engine has the pen; strokes come from it
+        if (armed) return true   // the BOOX engine has the pen; strokes come from it
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); cur = 0; add(e.x, e.y); if (strokes.isEmpty()) invalidate() }
             MotionEvent.ACTION_MOVE -> { for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i)); add(e.x, e.y) }

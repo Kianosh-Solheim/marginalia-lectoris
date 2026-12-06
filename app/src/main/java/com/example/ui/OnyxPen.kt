@@ -98,6 +98,16 @@ class OnyxPen private constructor(private val view: View, private val listener: 
         private const val TAG = "OnyxPen"
         @Volatile private var bypassed = false
 
+        /** Lets the whole window be shown on the screen again (after the pen engine had it held back). */
+        fun showWindow(view: View) {
+            if (!isBoox()) return
+            // EpdController.enablePost(view, 1), looked up so that a SDK without it changes nothing.
+            runCatching {
+                val m = EpdController::class.java.getMethod("enablePost", View::class.java, Int::class.javaPrimitiveType)
+                m.invoke(null, view.rootView, 1); m.invoke(null, view, 1)
+            }
+        }
+
         fun isBoox(): Boolean = Build.MANUFACTURER.contains("onyx", true) || Build.BRAND.contains("onyx", true) || Build.BRAND.contains("boox", true)
 
         fun create(view: View, listener: Listener): OnyxPen? {
