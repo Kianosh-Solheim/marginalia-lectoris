@@ -1308,6 +1308,8 @@ fun SettingsScreen(
 
 
             if (!searchingSettings && settingsPage == "storage") UninstallSettingsSection()
+            if ((!searchingSettings && settingsPage == "updates") ||
+                (searchingSettings && listOf("update", "version", "obtainium").any { it.startsWith(settingsQuery.trim().lowercase()) || settingsQuery.trim().lowercase().startsWith(it) })) UpdateSettingsSection()
 
             Spacer(modifier = Modifier.height(24.dp))
         }
@@ -1351,7 +1353,7 @@ private fun MetadataToggleRow(
 private val SETTINGS_GROUPS = listOf(
     "ai" to "AI", "notes" to "Notes & export", "cite" to "Citations", "reading" to "Reading",
     "text" to "Text & layout", "library" to "Library & screen", "voice" to "Voice",
-    "sync" to "Sync & web view", "storage" to "Storage & backup"
+    "sync" to "Sync & web view", "storage" to "Storage & backup", "updates" to "Updates"
 )
 
 /** "Find a setting": searches every page of Settings at once. */
