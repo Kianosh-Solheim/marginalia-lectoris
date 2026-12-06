@@ -40,6 +40,7 @@ class PenPadView(context: Context) : View(context) {
     private val inkPaint = Paint().apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 2.4f * density; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; isAntiAlias = true }
     private val rulePaint = Paint().apply { color = Color.rgb(0xC4, 0xC4, 0xCA); strokeWidth = 1.2f }
     private val hintPaint = Paint().apply { color = Color.rgb(0x71, 0x71, 0x7A); textSize = 15f * resources.displayMetrics.scaledDensity; isAntiAlias = true; textAlign = Paint.Align.CENTER }
+    private val bgPaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
     private var bmp: Bitmap? = null
     private var bmpCanvas: Canvas? = null
 
@@ -63,6 +64,28 @@ class PenPadView(context: Context) : View(context) {
             is Act.Erase -> a.items.sortedBy { it.first }.forEach { (i, s) -> strokes.add(i.coerceAtMost(strokes.size), s) }
         }
         redrawAll(); onChanged?.invoke()
+    }
+
+    /**
+     * A stroke as it should be kept: points outside the paper are dropped and a sudden jump (a stray point the
+     * pen engine sometimes adds at the edge, or one left over from the stroke before) splits it, so no straight
+     * lines appear that were never written.
+     */
+    private fun cleaned(s: FloatArray): List<FloatArray> {
+        val jump = 56f * density
+        val w = width.toFloat(); val h = height.toFloat()
+        val out = ArrayList<FloatArray>(); var cur = ArrayList<Float>()
+        var px = Float.NaN; var py = Float.NaN
+        var i = 0
+        while (i + 2 < s.size) {
+            val x = s[i]; val y = s[i + 1]; val t = s[i + 2]; i += 3
+            if (x < 1f || y < 1f || x > w - 1f || y > h - 1f) continue
+            if (!px.isNaN() && hypot(x - px, y - py) > jump) { if (cur.size >= 3) out += cur.toFloatArray(); cur = ArrayList() }
+            cur.add(x); cur.add(y); cur.add(t); px = x; py = y
+        }
+        if (cur.size >= 3) out += cur.toFloatArray()
+        // A lone point next to a split is a stray one, not a dot written on purpose.
+        return if (out.size > 1) out.filter { it.size > 3 } else out
     }
 
     private fun added(s: FloatArray) {
@@ -101,7 +124,7 @@ class PenPadView(context: Context) : View(context) {
             val start = System.currentTimeMillis() - t0 - points[points.size - 1].toLong()
             val out = FloatArray(n * 3)
             for (k in 0 until n) { out[k * 3] = points[k * 4]; out[k * 3 + 1] = points[k * 4 + 1]; out[k * 3 + 2] = start + points[k * 4 + 3] }
-            added(out); wrote()
+            cleaned(out).forEach { added(it) }; wrote()
         }
         override fun onErase(points: FloatArray) {
             val gone = ArrayList<Pair<Int, FloatArray>>()
@@ -187,7 +210,9 @@ class PenPadView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Color.WHITE)
+        // Only this view's own area: in Compose a view is drawn without a clip, and drawColor would paint the
+        // whole window white (which hid the note's text and buttons above the paper).
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
         if (ruleEvery > 0f) { var y = ruleEvery; while (y < height) { canvas.drawLine(0f, y, width.toFloat(), y, rulePaint); y += ruleEvery } }
         if (strokes.isEmpty() && cur == 0 && hint.isNotEmpty()) canvas.drawText(hint, width / 2f, ruleEvery.takeIf { it > 0 }?.let { it * 2 - 12 * density } ?: (height / 2f), hintPaint)
         bmp?.let { canvas.drawBitmap(it, 0f, 0f, null) }
@@ -233,11 +258,13 @@ class PenPadView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> { for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i)); add(e.x, e.y) }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 add(e.x, e.y)
-                val s = pts.copyOf(cur); cur = 0
-                strokes.add(s); history.add(Act.Add(s))
-                if (s.size == 3) bmpCanvas?.drawPoint(s[0], s[1], inkPaint)
+                val raw = pts.copyOf(cur); cur = 0
+                val parts = cleaned(raw)
+                parts.forEach { s -> strokes.add(s); history.add(Act.Add(s)); onStroke?.invoke(s) }
+                if (parts.size != 1 || parts[0].size != raw.size) redrawAll()
+                else if (raw.size == 3) bmpCanvas?.drawPoint(raw[0], raw[1], inkPaint)
                 invalidate()
-                onStroke?.invoke(s); onChanged?.invoke()
+                onChanged?.invoke()
                 arm(); wrote()
             }
         }
