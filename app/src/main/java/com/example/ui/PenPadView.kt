@@ -9,23 +9,26 @@ import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
+import kotlin.math.hypot
 
 /**
- * A pad to write lines of handwriting in, made for e-ink. On BOOX tablets the e-ink controller draws the
- * ink itself as the pen moves ([OnyxPen]), with almost no delay; elsewhere each new piece of a stroke is
- * drawn straight into a bitmap and only that is shown again. Fingers go through (to scroll what is
- * under or around it); only the pen writes.
+ * A sheet of paper to write on, made for e-ink. On BOOX tablets the e-ink controller draws the ink itself as
+ * the pen moves ([OnyxPen]), with almost no delay; elsewhere each new piece of a stroke is drawn straight into
+ * a bitmap and only that is shown again. Fingers go through; only the pen writes. The pen's eraser end, or
+ * [erasing] with the pen, takes away whole strokes; [undo] takes back the last stroke or erasing.
  *
- * Each finished stroke goes to [onStroke] as x, y, t (ms), … in this view's pixels; [clear] empties the pad
- * once the strokes have been read.
+ * Strokes are x, y, t (ms), … in this view's pixels. [onChanged] is called after each change.
  */
 @SuppressLint("ViewConstructor")
 class PenPadView(context: Context) : View(context) {
     var onStroke: ((FloatArray) -> Unit)? = null
-    var onPenDown: (() -> Unit)? = null
+    var onChanged: (() -> Unit)? = null
     /** Off while something covers the pad: the BOOX pen then draws nowhere. */
     var paused = false
-        set(v) { field = v; onyx?.setEnabled(!v && visibility == VISIBLE) }
+        set(v) { field = v; updatePen() }
+    /** The pen erases instead of writing. */
+    var erasing = false
+        set(v) { field = v; updatePen() }
     /** Ruled lines every so many pixels (0: none). */
     var ruleEvery = 0f
         set(v) { field = v; invalidate() }
@@ -35,30 +38,82 @@ class PenPadView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val t0 = System.currentTimeMillis()
     private val inkPaint = Paint().apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 2.4f * density; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; isAntiAlias = true }
-    private val rulePaint = Paint().apply { color = Color.rgb(0xD4, 0xD4, 0xD8); strokeWidth = 1f }
+    private val rulePaint = Paint().apply { color = Color.rgb(0xC4, 0xC4, 0xCA); strokeWidth = 1.2f }
     private val hintPaint = Paint().apply { color = Color.rgb(0x71, 0x71, 0x7A); textSize = 15f * resources.displayMetrics.scaledDensity; isAntiAlias = true; textAlign = Paint.Align.CENTER }
     private var bmp: Bitmap? = null
     private var bmpCanvas: Canvas? = null
-    private var empty = true
+
+    // ---- the strokes, and what can be undone
+    private val strokes = ArrayList<FloatArray>()
+    private sealed class Act { class Add(val s: FloatArray) : Act(); class Erase(val items: List<Pair<Int, FloatArray>>) : Act() }
+    private val history = ArrayList<Act>()
+
+    fun strokes(): List<FloatArray> = strokes.toList()
+    fun isEmpty() = strokes.isEmpty()
+    fun canUndo() = history.isNotEmpty()
+
+    fun setStrokes(list: List<FloatArray>) { strokes.clear(); strokes.addAll(list); history.clear(); redrawAll() }
+
+    /** Empties the paper (after its strokes were read). */
+    fun clear() { strokes.clear(); history.clear(); redrawAll(); onChanged?.invoke() }
+
+    fun undo() {
+        when (val a = history.removeLastOrNull() ?: return) {
+            is Act.Add -> strokes.remove(a.s)
+            is Act.Erase -> a.items.sortedBy { it.first }.forEach { (i, s) -> strokes.add(i.coerceAtMost(strokes.size), s) }
+        }
+        redrawAll(); onChanged?.invoke()
+    }
+
+    private fun added(s: FloatArray) {
+        strokes.add(s); history.add(Act.Add(s))
+        bmpCanvas?.let { drawStroke(it, s) }
+        invalidate()
+        onStroke?.invoke(s); onChanged?.invoke()
+    }
+
+    /** Takes away the strokes passing near (x, y). */
+    private fun eraseAt(x: Float, y: Float, gone: MutableList<Pair<Int, FloatArray>>): Boolean {
+        val r = 14f * density
+        var any = false
+        for (i in strokes.indices.reversed()) {
+            val s = strokes[i]
+            var j = 0; var hit = false
+            while (j + 1 < s.size) { if (hypot(s[j] - x, s[j + 1] - y) < r) { hit = true; break }; j += 3 }
+            if (hit) { gone += i to s; strokes.removeAt(i); any = true }
+        }
+        return any
+    }
+
+    private fun redrawAll() {
+        val c = bmpCanvas
+        if (c != null) { bmp?.eraseColor(Color.TRANSPARENT); strokes.forEach { drawStroke(c, it) } }
+        invalidate()
+        onyx?.refresh()   // the controller's own ink layer too
+    }
 
     // ---- BOOX pen engine
     private var onyx: OnyxPen? = null
     private val penListener = object : OnyxPen.Listener {
         override fun onStroke(points: FloatArray) {
-            // x, y, pressure, t per point → x, y, t (from the pad's start, so lines keep their order).
+            // x, y, pressure, t per point → x, y, t (from the pad's start, so strokes keep their order).
             val n = points.size / 4; if (n == 0) return
             val start = System.currentTimeMillis() - t0 - points[points.size - 1].toLong()
             val out = FloatArray(n * 3)
             for (k in 0 until n) { out[k * 3] = points[k * 4]; out[k * 3 + 1] = points[k * 4 + 1]; out[k * 3 + 2] = start + points[k * 4 + 3] }
-            bmpCanvas?.let { drawStroke(it, out) }
-            empty = false; invalidate()
-            this@PenPadView.onStroke?.invoke(out)
+            added(out)
         }
-        override fun onErase(points: FloatArray) {}
+        override fun onErase(points: FloatArray) {
+            val gone = ArrayList<Pair<Int, FloatArray>>()
+            for (k in 0 until points.size / 2) eraseAt(points[k * 2], points[k * 2 + 1], gone)
+            if (gone.isNotEmpty()) { history.add(Act.Erase(gone)); redrawAll(); onChanged?.invoke() } else onyx?.refresh()
+        }
         override fun onPenUp() {}
     }
     /** Whether the fast BOOX pen engine is in use. */
     val hardwarePen get() = onyx != null
+
+    private fun updatePen() { onyx?.setEnabled(!paused && !erasing && isShown) }
 
     // The controller's pen area is fixed on the screen, so it is set again whenever the pad moves.
     private val loc = IntArray(2)
@@ -69,7 +124,7 @@ class PenPadView(context: Context) : View(context) {
         if (k != lastLoc) { lastLoc = k; reopen() }
         true
     }
-    private val reopenNow = Runnable { if (width > 0 && height > 0) { onyx?.open(width, height, inkPaint.strokeWidth); onyx?.setEnabled(!paused && visibility == VISIBLE) } }
+    private val reopenNow = Runnable { if (width > 0 && height > 0) { onyx?.open(width, height, inkPaint.strokeWidth); updatePen() } }
     private fun reopen() { removeCallbacks(reopenNow); postDelayed(reopenNow, 120) }
 
     override fun onAttachedToWindow() {
@@ -88,7 +143,7 @@ class PenPadView(context: Context) : View(context) {
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        onyx?.setEnabled(!paused && isShown)
+        updatePen()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -96,16 +151,8 @@ class PenPadView(context: Context) : View(context) {
         if (w <= 0 || h <= 0) return
         bmp?.recycle()
         bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmpCanvas = Canvas(it) }
-        empty = true
+        redrawAll()
         reopen()
-    }
-
-    /** Empties the pad (after its strokes were read). */
-    fun clear() {
-        bmp?.eraseColor(Color.TRANSPARENT)
-        empty = true
-        invalidate()
-        onyx?.refresh()   // the controller's own ink layer too
     }
 
     private fun drawStroke(c: Canvas, s: FloatArray) {
@@ -118,15 +165,18 @@ class PenPadView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.WHITE)
         if (ruleEvery > 0f) { var y = ruleEvery; while (y < height) { canvas.drawLine(0f, y, width.toFloat(), y, rulePaint); y += ruleEvery } }
-        if (empty && cur == 0 && hint.isNotEmpty()) canvas.drawText(hint, width / 2f, height / 2f, hintPaint)
+        if (strokes.isEmpty() && cur == 0 && hint.isNotEmpty()) canvas.drawText(hint, width / 2f, ruleEvery.takeIf { it > 0 }?.let { it * 2 - 12 * density } ?: (height / 2f), hintPaint)
         bmp?.let { canvas.drawBitmap(it, 0f, 0f, null) }
     }
 
-    // ---- elsewhere: drawn by the app, piece by piece
+    // ---- elsewhere (and erasing): drawn by the app, piece by piece
     private var pts = FloatArray(600)
     private var cur = 0   // floats in pts
+    private var gone: MutableList<Pair<Int, FloatArray>>? = null
 
     private fun isPen(e: MotionEvent) = e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS || e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
+    private fun isEraser(e: MotionEvent) = erasing || e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER ||
+        (e.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY)) != 0
 
     private fun add(x: Float, y: Float) {
         if (cur + 3 > pts.size) pts = pts.copyOf(pts.size * 2)
@@ -141,16 +191,29 @@ class PenPadView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!isPen(e) || e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) return false   // fingers scroll
+        if (!isPen(e)) return false   // fingers scroll and tap
+        if (isEraser(e)) {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); gone = ArrayList() }
+                MotionEvent.ACTION_MOVE -> gone?.let { g -> for (i in 0 until e.historySize) eraseAt(e.getHistoricalX(i), e.getHistoricalY(i), g); if (eraseAt(e.x, e.y, g)) redrawAll() }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> gone?.let { g ->
+                    eraseAt(e.x, e.y, g); gone = null
+                    if (g.isNotEmpty()) { history.add(Act.Erase(g)); redrawAll(); onChanged?.invoke() }
+                }
+            }
+            return true
+        }
         if (onyx != null) return true   // the BOOX engine has the pen; strokes come from it
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); cur = 0; onPenDown?.invoke(); if (empty) { empty = false; invalidate() }; add(e.x, e.y) }
+            MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); cur = 0; add(e.x, e.y); if (strokes.isEmpty()) invalidate() }
             MotionEvent.ACTION_MOVE -> { for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i)); add(e.x, e.y) }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 add(e.x, e.y)
-                if (cur == 3) bmpCanvas?.drawPoint(pts[0], pts[1], inkPaint)
                 val s = pts.copyOf(cur); cur = 0
-                onStroke?.invoke(s)
+                strokes.add(s); history.add(Act.Add(s))
+                if (s.size == 3) bmpCanvas?.drawPoint(s[0], s[1], inkPaint)
+                invalidate()
+                onStroke?.invoke(s); onChanged?.invoke()
             }
         }
         return true

@@ -310,6 +310,13 @@ fun ReadMarkApp(
         val id = noteAsked
         if (id != null) { noteWriteId = id; com.example.ui.NoteWriteNav.request.value = null }
     }
+    // The paper page of a person, concept or freehand note (kind, name), over the notes view.
+    var knowPaper by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val paperAsked by com.example.ui.KnowPaperNav.request.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(paperAsked) {
+        val p = paperAsked
+        if (p != null) { knowPaper = p; if (notesViewHash != null) notesViewHash = ""; com.example.ui.KnowPaperNav.request.value = null }
+    }
     androidx.compose.runtime.LaunchedEffect(notesAsked) {
         val h = notesAsked
         if (h != null && notesViewHash == null) { notesViewHash = h; com.example.ui.NotesViewNav.request.value = null }
@@ -331,6 +338,11 @@ fun ReadMarkApp(
     }
 
     when {
+        knowPaper != null -> {
+            val (kind, name) = knowPaper!!
+            com.example.ui.KnowPaperScreen(kind = kind, name = name, onClose = { knowPaper = null })
+        }
+
         noteWriteId != null && allHighlights.any { it.id == noteWriteId } -> {
             val hl = allHighlights.first { it.id == noteWriteId }
             val doc = everyDocument.firstOrNull { it.id == hl.documentId }

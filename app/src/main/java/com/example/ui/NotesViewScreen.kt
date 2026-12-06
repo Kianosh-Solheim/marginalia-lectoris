@@ -220,6 +220,9 @@ class Bridge(private val context: Context) {
     /** The page has read the strokes: the native pad is emptied. */
     @JavascriptInterface fun penPadClear() { main.post { NotesWeb.pad?.clear() } }
 
+    /** Writing in a person, concept or freehand note: opens its paper page. */
+    @JavascriptInterface fun openPaper(kind: String, name: String) { main.post { if (NotesWeb.ready.value) { NotesWeb.penRect.value = null; KnowPaperNav.request.value = kind to name } } }
+
     @JavascriptInterface fun openDoc(docId: Long, highlightId: Long, page: Int) { main.post { onOpen(docId, highlightId, page) } }
 
     @JavascriptInterface fun fileBegin(name: String, mime: String): String {

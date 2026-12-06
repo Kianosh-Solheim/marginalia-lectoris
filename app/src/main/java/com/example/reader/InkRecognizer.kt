@@ -99,4 +99,35 @@ object InkRecognizer {
         val other = if (lang == "nb") "en" else "nb"
         Result(read[lang].orEmpty(), lang, read[other].orEmpty(), other)
     }
+
+    /**
+     * Reads a whole page of handwriting: the strokes are sorted into the page's ruled lines (by where each
+     * stroke's middle is), each line is read on its own, and the lines are joined (a blank ruled line between
+     * two written ones starts a new paragraph). [rule] is the distance between the ruled lines.
+     */
+    suspend fun recognizePage(context: Context, strokes: List<FloatArray>, w: Float, rule: Float, before: String): Result {
+        val rows = sortedMapOf<Int, MutableList<FloatArray>>()
+        strokes.filter { it.size >= 3 }.forEach { s ->
+            var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE; var i = 1
+            while (i < s.size) { lo = minOf(lo, s[i]); hi = maxOf(hi, s[i]); i += 3 }
+            val row = ((lo + hi) / 2f / rule).toInt().coerceAtLeast(0)
+            rows.getOrPut(row) { ArrayList() } += s
+        }
+        val text = StringBuilder(); val alt = StringBuilder()
+        var lang = ""; var altLang = ""
+        var prevRow = -10
+        var ctx = before
+        for ((row, list) in rows) {
+            val top = row * rule - rule * 0.25f
+            val shifted = list.map { s -> FloatArray(s.size) { k -> if (k % 3 == 1) s[k] - top else s[k] } }
+            val r = recognize(context, shifted, w, rule * 1.5f, ctx)
+            if (r.text.isBlank() && r.altText.isBlank()) continue
+            val sep = if (text.isEmpty()) "" else if (row - prevRow > 1) "\n\n" else " "
+            text.append(sep).append(r.text); alt.append(sep).append(r.altText.ifBlank { r.text })
+            if (lang.isEmpty()) { lang = r.lang; altLang = r.altLang }
+            prevRow = row
+            ctx = (ctx + " " + r.text).takeLast(20)
+        }
+        return Result(text.toString(), lang.ifEmpty { preferred(context) }, alt.toString(), altLang.ifEmpty { if (preferred(context) == "nb") "en" else "nb" })
+    }
 }
