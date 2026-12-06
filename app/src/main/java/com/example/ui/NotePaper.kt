@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -154,7 +155,7 @@ fun PaperEditor(
 
     Column(modifier) {
         // ---- the text (what the note is)
-        Column(Modifier.fillMaxWidth().weight(0.42f).verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 16.dp)) {
+        Column(Modifier.fillMaxWidth().weight(0.34f).verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 16.dp)) {
             top()
             Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("YOUR NOTE", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = PaperGrey, modifier = Modifier.weight(1f))
@@ -227,7 +228,7 @@ fun PaperEditor(
                 v.onChanged = { hasInk = !v.isEmpty(); canUndo = v.canUndo() }
             } },
             onRelease = { if (pad === it) pad = null },
-            modifier = Modifier.fillMaxWidth().weight(0.58f).border(1.dp, PaperRule))
+            modifier = Modifier.fillMaxWidth().weight(0.66f).clipToBounds().border(1.dp, PaperRule))
     }
 }
 
