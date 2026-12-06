@@ -114,6 +114,7 @@ fun PaperEditor(
 
     fun convert() {
         val p = pad ?: return
+        p.disarm()
         if (reading || p.isEmpty()) return
         val page = p.strokes()
         reading = true; status = ""
