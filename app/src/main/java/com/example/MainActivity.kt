@@ -67,6 +67,9 @@ class MainActivity : FragmentActivity() {
         // A phone paired with a tablet: exchange listening places (does nothing when not paired).
         com.example.reader.TabletLink.init(this)
         com.example.reader.TabletLink.syncSoon(this, 500)
+        // Settings → Updates: a quiet check for a new version, and carrying on after "Install unknown apps".
+        com.example.reader.AppUpdater.checkSoon(this)
+        com.example.reader.AppUpdater.resumeAfterPermission(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

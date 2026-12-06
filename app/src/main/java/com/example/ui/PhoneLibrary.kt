@@ -139,6 +139,7 @@ fun PhoneLibrary(
                 if (paired) SquareButton(onClick = { capture = "" }, label = "Photograph a page of a physical book") { Icon(Icons.Default.PhotoCamera, null, tint = PInk) }
                 TabletChip(paired, reachable, lastSync, onClick = { if (paired) TabletLink.syncSoon(context, 0) else onOpenSettings() })
             }
+            UpdateBanner(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp))
             Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(44.dp).border(1.5.dp, PInk).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.Search, null, tint = PGrey, modifier = Modifier.size(18.dp))
                 Box(Modifier.weight(1f)) {

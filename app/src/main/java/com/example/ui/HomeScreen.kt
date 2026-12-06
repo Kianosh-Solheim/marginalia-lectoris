@@ -794,6 +794,8 @@ fun HomeScreen(
                     }
 
                     HorizontalDivider(thickness = 1.5.dp, color = Color.Black)
+                    // A new version of the app (Settings → Updates): "Update available — Update now".
+                    UpdateBanner(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
             },
             containerColor = Color.White
