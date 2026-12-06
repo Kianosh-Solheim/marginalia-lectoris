@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -153,9 +155,17 @@ fun PaperEditor(
         last = Converted(l.before, l.page, l.line, l.altText, l.altLang)
     }
 
+    // The pen engine freezes the rest of the screen while it is on, so it steps aside whenever the page changes
+    // or is touched outside the paper, and comes back a moment later (as Notable does).
+    LaunchedEffect(text, status, reading, last, kept.size, showKept, erasing, replace, typing) { pad?.holdOff() }
+    LaunchedEffect(typing, pad) { pad?.paused = typing }
+    val stepAside = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); pad?.holdOff() } }
+    }
+
     Column(modifier) {
         // ---- the text (what the note is)
-        Column(Modifier.fillMaxWidth().weight(0.34f).verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 16.dp)) {
+        Column(Modifier.fillMaxWidth().weight(0.34f).then(stepAside).verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 16.dp)) {
             top()
             Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("YOUR NOTE", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = PaperGrey, modifier = Modifier.weight(1f))
@@ -208,7 +218,7 @@ fun PaperEditor(
 
         // ---- the tools
         Box(Modifier.fillMaxWidth().height(1.5.dp).background(PaperInk))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().then(stepAside).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PaperButton("Pen", boxed = true, on = !erasing) { erasing = false; pad?.erasing = false }
             PaperButton("Eraser", boxed = true, on = erasing) { erasing = true; pad?.erasing = true }
             PaperButton("Undo", boxed = true, enabled = canUndo) { pad?.undo() }

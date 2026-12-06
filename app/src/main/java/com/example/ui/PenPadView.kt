@@ -115,7 +115,9 @@ class PenPadView(context: Context) : View(context) {
         onyx?.refresh()   // the controller's own ink layer too
     }
 
-    // ---- BOOX pen engine
+    // ---- BOOX pen engine, held open the whole time the paper is shown (as Notable does), so every stroke is
+    // drawn by the e-ink controller at once. While it draws, the rest of the screen is not updated: the page
+    // asks for [holdOff] whenever its buttons or text change, and the pen comes back a moment later.
     private var onyx: OnyxPen? = null
     private val penListener = object : OnyxPen.Listener {
         override fun onStroke(points: FloatArray) {
@@ -124,22 +126,50 @@ class PenPadView(context: Context) : View(context) {
             val start = System.currentTimeMillis() - t0 - points[points.size - 1].toLong()
             val out = FloatArray(n * 3)
             for (k in 0 until n) { out[k * 3] = points[k * 4]; out[k * 3 + 1] = points[k * 4 + 1]; out[k * 3 + 2] = start + points[k * 4 + 3] }
-            cleaned(out).forEach { added(it) }; wrote()
+            cleaned(out).forEach { added(it) }
         }
         override fun onErase(points: FloatArray) {
             val gone = ArrayList<Pair<Int, FloatArray>>()
             for (k in 0 until points.size / 2) eraseAt(points[k * 2], points[k * 2 + 1], gone)
             if (gone.isNotEmpty()) { history.add(Act.Erase(gone)); redrawAll(); onChanged?.invoke() } else onyx?.refresh()
-            wrote()
         }
         override fun onPenUp() {}
     }
     /** Whether the fast BOOX pen engine is in use. */
     val hardwarePen get() = onyx != null
 
-    private fun updatePen() { if (paused || erasing) disarm() else onyx?.setEnabled(isShown) }
+    private var heldOff = false
+    private var penOn = false
+    private val resume = Runnable { heldOff = false; updatePen() }
 
-    // The controller's pen area is fixed on the screen, so it is set again whenever the pad moves.
+    private fun updatePen() {
+        val on = onyx != null && !paused && !erasing && !heldOff && isShown
+        if (on == penOn) return
+        penOn = on
+        onyx?.setEnabled(on)
+        if (!on) { OnyxPen.showWindow(this); invalidate(); rootView?.invalidate() }
+    }
+
+    /** Lets the screen around the paper update: the pen is off now, and back [ms] after the last call. */
+    fun holdOff(ms: Long = 900) {
+        heldOff = true; updatePen()
+        removeCallbacks(resume); postDelayed(resume, ms)
+    }
+    /** The same, a little longer (before converting). */
+    fun disarm() = holdOff(1500)
+
+    /** A session over the paper: a fresh helper each time (closing one unbinds it from this view). */
+    private val openNow = Runnable {
+        if (!isAttachedToWindow || width <= 0 || height <= 0 || !OnyxPen.isBoox()) return@Runnable
+        onyx?.close()
+        onyx = OnyxPen.create(this, penListener)
+        onyx?.setEnabled(false)   // opened off, then switched on below if nothing holds it back
+        onyx?.open(width, height, inkPaint.strokeWidth)
+        penOn = false; updatePen()
+    }
+    private fun reopen() { removeCallbacks(openNow); postDelayed(openNow, 150) }
+
+    // The controller's pen area is fixed on the screen, so the session is opened again when the paper moves.
     private val loc = IntArray(2)
     private var lastLoc = Long.MIN_VALUE
     private val moved = ViewTreeObserver.OnPreDrawListener {
@@ -148,43 +178,18 @@ class PenPadView(context: Context) : View(context) {
         if (k != lastLoc) { lastLoc = k; reopen() }
         true
     }
-    private val reopenNow = Runnable { if (armed && width > 0 && height > 0) { onyx?.open(width, height, inkPaint.strokeWidth); updatePen() } }
-    private fun reopen() { removeCallbacks(reopenNow); if (armed) postDelayed(reopenNow, 120) }
-
-    // While the BOOX engine is on, the rest of the screen is not updated: it is switched on when the pen starts
-    // writing here (that first stroke is drawn by the app) and off again after a short pause, so the text and
-    // the buttons around the paper show and work.
-    private var armed = false
-    private val disarmNow = Runnable { disarm() }
-    private fun arm() {
-        if (armed || paused || erasing || width <= 0 || height <= 0 || !OnyxPen.isBoox()) return
-        // The engine itself is made only now: while it exists the BOOX may leave the rest of the window blank.
-        if (onyx == null) onyx = OnyxPen.create(this, penListener)
-        if (onyx == null) return
-        armed = true
-        onyx?.open(width, height, inkPaint.strokeWidth); updatePen()
-    }
-    /** Switches the BOOX engine off (the screen around the paper is shown again). */
-    fun disarm() {
-        removeCallbacks(disarmNow); removeCallbacks(reopenNow)
-        if (!armed) return
-        armed = false
-        onyx?.close(); onyx = null
-        OnyxPen.showWindow(this)
-        invalidate(); rootView?.invalidate()
-    }
-    private fun wrote() { removeCallbacks(disarmNow); postDelayed(disarmNow, 1500) }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         viewTreeObserver.addOnPreDrawListener(moved)
+        reopen()
     }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnPreDrawListener(moved)
-        removeCallbacks(reopenNow); removeCallbacks(disarmNow)
-        armed = false
-        onyx?.close(); onyx = null
+        removeCallbacks(openNow); removeCallbacks(resume)
+        onyx?.close(); onyx = null; penOn = false
+        OnyxPen.showWindow(this)
         super.onDetachedFromWindow()
     }
 
@@ -252,7 +257,7 @@ class PenPadView(context: Context) : View(context) {
             }
             return true
         }
-        if (armed) return true   // the BOOX engine has the pen; strokes come from it
+        if (penOn) return true   // the BOOX engine has the pen; strokes come from it
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); cur = 0; add(e.x, e.y); if (strokes.isEmpty()) invalidate() }
             MotionEvent.ACTION_MOVE -> { for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i)); add(e.x, e.y) }
@@ -265,7 +270,6 @@ class PenPadView(context: Context) : View(context) {
                 else if (raw.size == 3) bmpCanvas?.drawPoint(raw[0], raw[1], inkPaint)
                 invalidate()
                 onChanged?.invoke()
-                arm(); wrote()
             }
         }
         return true
