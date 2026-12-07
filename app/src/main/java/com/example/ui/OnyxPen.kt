@@ -61,14 +61,24 @@ class OnyxPen private constructor(private val view: View, private val listener: 
         override fun onPenUpRefresh(rect: android.graphics.RectF?) { view.post { listener.onPenUp() } }
     }
 
+    private var style = 0   // firmware stroke style: 0 pencil, 1 fountain, 2 marker
+    private var color = android.graphics.Color.BLACK
+
+    /** The pen's look while the controller draws it: [kind] 0 ballpoint, 1 fountain pen, 2 highlighter. */
+    fun setPen(kind: Int, color: Int, widthPx: Float) {
+        style = when (kind) { 1 -> 1; 2 -> 2; else -> 0 }; this.color = color
+        val h = helper ?: return
+        runCatching { h.setStrokeStyle(style); h.setStrokeColor(color); h.setStrokeWidth(widthPx) }
+    }
+
     /** Opens the pen area over the whole view (call when its size is known). */
     fun open(width: Int, height: Int, strokeWidthPx: Float) {
         val h = helper ?: return
         runCatching {
             if (open) h.closeRawDrawing()
             h.setStrokeWidth(strokeWidthPx).setLimitRect(Rect(0, 0, width, height), ArrayList()).openRawDrawing()
-            h.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL)
-            h.setStrokeColor(android.graphics.Color.BLACK)
+            h.setStrokeStyle(style)
+            h.setStrokeColor(color)
             h.setRawDrawingRenderEnabled(true)
             h.setRawDrawingEnabled(enabled)
             open = true

@@ -59,6 +59,7 @@ fun NoteWriteScreen(
     var body by remember(note.id) { mutableStateOf(note.userNotes) }
     var knowledgeNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var cover by remember(document?.id) { mutableStateOf<Bitmap?>(null) }
+    var full by remember { mutableStateOf(false) }
 
     fun save() {
         if (title.text != note.title || body != note.userNotes) onSave(note.copy(title = title.text.ifBlank { note.title }, userNotes = body))
@@ -72,17 +73,20 @@ fun NoteWriteScreen(
     LaunchedEffect(document?.id) { cover = document?.let { withContext(Dispatchers.IO) { coverOf(context, it) } } }
 
     Column(Modifier.fillMaxSize().background(PaperBg).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PaperButton("‹ Notes") { save(); onClose() }
-            Spacer(Modifier.weight(1f))
-            PaperButton("Links & graph", boxed = true) { save(); onOpenWeb() }
-            if (document != null) PaperButton("Show in book", boxed = true) { save(); onOpenBook() }
+        if (!full) {
+            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PaperButton("‹ Notes") { save(); onClose() }
+                Spacer(Modifier.weight(1f))
+                PaperButton("Links & graph", boxed = true) { save(); onOpenWeb() }
+                if (document != null) PaperButton("Show in book", boxed = true) { save(); onOpenBook() }
+            }
+            Box(Modifier.fillMaxWidth().height(1.5.dp).background(PaperInk))
         }
-        Box(Modifier.fillMaxWidth().height(1.5.dp).background(PaperInk))
         PaperEditor(
             text = body, onText = { body = it }, inkKey = "h${note.id}",
             suggest = { q -> (knowledgeNames + otherTitles).distinct().filter { it.isNotBlank() && it.contains(q, ignoreCase = true) }.sortedBy { !it.startsWith(q, true) }.take(8) },
             modifier = Modifier.fillMaxWidth().weight(1f),
+            onFullScreen = { full = it },
         ) {
             Text(listOfNotNull(note.chapterTitle.ifBlank { null }, note.printedPageLabel.ifBlank { null }?.let { "p. $it" }).joinToString(" · ").ifBlank { document?.title.orEmpty() },
                 fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = PaperGrey, maxLines = 1, overflow = TextOverflow.Ellipsis)

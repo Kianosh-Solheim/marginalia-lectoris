@@ -57,14 +57,17 @@ fun KnowPaperScreen(kind: String, name: String, onClose: () -> Unit) {
     }
     LaunchedEffect(text) { delay(900); save() }
     val scope = rememberCoroutineScope()
+    var full by remember { mutableStateOf(false) }
     val close = { scope.launch { save(); onClose() }; Unit }
     BackHandler { close() }
 
     Column(Modifier.fillMaxSize().background(PaperBg).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PaperButton("‹ Back") { close() }
+        if (!full) {
+            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PaperButton("‹ Back") { close() }
+            }
+            Box(Modifier.fillMaxWidth().height(1.5.dp).background(PaperInk))
         }
-        Box(Modifier.fillMaxWidth().height(1.5.dp).background(PaperInk))
         if (loaded == null) {
             Text(error.ifBlank { "Opening…" }, fontSize = 18.sp, color = PaperInk, modifier = Modifier.padding(40.dp))
             return@Column
@@ -74,6 +77,7 @@ fun KnowPaperScreen(kind: String, name: String, onClose: () -> Unit) {
             text = text, onText = { text = it }, inkKey = "$prefix-$name",
             suggest = { q -> names.filter { it.contains(q, ignoreCase = true) }.sortedBy { !it.startsWith(q, true) }.take(8) },
             modifier = Modifier.fillMaxWidth().weight(1f),
+            onFullScreen = { full = it },
         ) {
             Text(when (k) { Knowledge.Kind.PERSON -> "PERSON"; Knowledge.Kind.CONCEPT -> "CONCEPT"; else -> "FREEHAND NOTE" },
                 fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = PaperGrey)
