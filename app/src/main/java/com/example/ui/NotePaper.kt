@@ -234,7 +234,7 @@ fun PaperEditor(
             factory = { ctx -> PenPadView(ctx).also { v ->
                 pad = v
                 v.ruleEvery = rule
-                v.hint = "Write here with the pen · one finger scrolls, two fingers zoom"
+                v.hint = "Write here with the pen · two fingers scroll and zoom, your hand can rest on the paper"
                 v.onChanged = { hasInk = !v.isEmpty(); canUndo = v.canUndo() }
             } },
             onRelease = { if (pad === it) pad = null },

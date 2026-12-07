@@ -18,7 +18,7 @@ import kotlin.math.hypot
  * a bitmap and only that is shown again. Fingers go through; only the pen writes. The pen's eraser end, or
  * [erasing] with the pen, takes away whole strokes; [undo] takes back the last stroke or erasing.
  *
- * The paper never runs out: it grows downward as it is written on. One finger scrolls, two fingers pinch to
+ * The paper never runs out: it grows downward as it is written on. Two fingers scroll and pinch to
  * zoom (1×–3×); the pen only writes. Strokes are x, y, t (ms), … in page units (this view's pixels at 1×, from
  * the top of the page). [onChanged] is called after each change.
  */
@@ -150,6 +150,7 @@ class PenPadView(context: Context) : View(context) {
         override fun onStroke(points: FloatArray) {
             // x, y, pressure, t per point → x, y, t (from the pad's start, so strokes keep their order).
             val n = points.size / 4; if (n == 0) return
+            penAt = System.currentTimeMillis()
             val start = System.currentTimeMillis() - t0 - points[points.size - 1].toLong()
             val out = FloatArray(n * 3)
             for (k in 0 until n) { out[k * 3] = points[k * 4]; out[k * 3 + 1] = points[k * 4 + 1]; out[k * 3 + 2] = start + points[k * 4 + 3] }
@@ -296,23 +297,41 @@ class PenPadView(context: Context) : View(context) {
         zoom = z; offX = ox; offY = oy; clampView(); redrawAll(); pendingZoom = true
     }
 
+    // Palm rejection: a single touch (a resting hand) does nothing, and no touch counts while the pen is near the
+    // screen or was just used. Two fingers pan and pinch.
+    private var penAt = 0L
+    private fun penNear() = System.currentTimeMillis() - penAt < 1200
+    private var gesture = false
+
+    override fun onHoverEvent(e: MotionEvent): Boolean {
+        if (isPen(e)) penAt = System.currentTimeMillis()
+        return super.onHoverEvent(e)
+    }
+
     private fun onFinger(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { gesture = false; fingerId = -1 }
+        if (!gesture) {
+            if (e.pointerCount < 2 || penNear()) return true   // a palm, or a touch while writing: ignored
+            gesture = true; fingerId = -1
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
         holdOff()
         pinch.onTouchEvent(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { fingerId = e.getPointerId(0); lastFx = e.x; lastFy = e.y; parent?.requestDisallowInterceptTouchEvent(true) }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> fingerId = -1   // re-anchor on the next move
-            MotionEvent.ACTION_MOVE -> if (!pinch.isInProgress) {
-                val i = if (fingerId == -1) 0 else e.findPointerIndex(fingerId).coerceAtLeast(0)
-                if (fingerId == -1) { fingerId = e.getPointerId(i); lastFx = e.getX(i); lastFy = e.getY(i) }
+            MotionEvent.ACTION_MOVE -> {
+                // the middle of the fingers moves the page (pinch zoom keeps that point still on its own)
+                var cx = 0f; var cy = 0f
+                for (i in 0 until e.pointerCount) { cx += e.getX(i); cy += e.getY(i) }
+                cx /= e.pointerCount; cy /= e.pointerCount
+                if (fingerId == -1) { fingerId = e.pointerCount; lastFx = cx; lastFy = cy }
                 else {
-                    val dx = e.getX(i) - lastFx; val dy = e.getY(i) - lastFy
-                    lastFx = e.getX(i); lastFy = e.getY(i)
-                    offX -= dx; offY -= dy; clampView(); redrawAll()
+                    if (!pinch.isInProgress) { offX -= cx - lastFx; offY -= cy - lastFy; clampView(); redrawAll() }
+                    lastFx = cx; lastFy = cy
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                fingerId = -1
+                gesture = false; fingerId = -1
                 if (pendingZoom) { pendingZoom = false; reopen() }   // the pen's line width follows the zoom
             }
         }
@@ -322,6 +341,7 @@ class PenPadView(context: Context) : View(context) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!isPen(e)) return onFinger(e)
+        penAt = System.currentTimeMillis()
         if (isEraser(e)) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); gone = ArrayList() }
