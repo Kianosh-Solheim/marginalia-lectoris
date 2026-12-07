@@ -128,10 +128,10 @@ fun PaperEditor(
                 val before = text
                 val now = if (replace || before.isBlank()) r.text else before.trimEnd() + "\n\n" + r.text
                 onText(now)
-                val line = InkLine(page, p.width.toFloat(), p.height.toFloat(), r.text, r.lang, System.currentTimeMillis())
+                val line = InkLine(page, p.width.toFloat(), p.pageHeight(), r.text, r.lang, System.currentTimeMillis())
                 kept += line; storeKept()
                 last = Converted(before, page, line, r.altText, r.altLang)
-                p.clear()
+                p.clear(); p.resetView()
             } catch (e: Exception) {
                 status = "Handwriting could not be read: ${e.message ?: e.javaClass.simpleName}"
             } finally { reading = false }
@@ -234,7 +234,7 @@ fun PaperEditor(
             factory = { ctx -> PenPadView(ctx).also { v ->
                 pad = v
                 v.ruleEvery = rule
-                v.hint = "Write here with the pen"
+                v.hint = "Write here with the pen · one finger scrolls, two fingers zoom"
                 v.onChanged = { hasInk = !v.isEmpty(); canUndo = v.canUndo() }
             } },
             onRelease = { if (pad === it) pad = null },
