@@ -117,12 +117,12 @@ async function putPhoto(e, file) {
       const k = Math.min(1, 640 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
       const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
       const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url); c.toBlob(b => b ? res(b) : rej(new Error('Could not read the picture')), 'image/jpeg', 0.88);
+      URL.revokeObjectURL(url); c.toBlob(b => b ? res(b) : rej(new Error('Could not read the picture')), 'image/webp', 0.9);
     };
     img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Could not read the picture')); };
     img.src = url;
   });
-  const r = await fetch(`/api/${kPath(e)}/photo?ext=jpg`, { method: 'PUT', body: blob, credentials: 'same-origin', headers: { 'X-Marginalia': '1', 'Content-Type': 'image/jpeg' } });
+  const r = await fetch(`/api/${kPath(e)}/photo?ext=webp`, { method: 'PUT', body: blob, credentials: 'same-origin', headers: { 'X-Marginalia': '1', 'Content-Type': 'image/webp' } });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'Error ' + r.status);
   return data;

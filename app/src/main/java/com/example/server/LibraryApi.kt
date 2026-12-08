@@ -882,6 +882,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 hls.forEach { h -> all.optJSONObject(KnowledgeLinks.keyOf(h.uuid, h.id))?.let { byHl.put(h.id.toString(), it) } }
                 val authors = JSONObject()
                 docs.forEach { d -> authors.put(d.id.toString(), JSONArray(com.example.reader.FolderSync.authorLinksOf(d))) }
+                runCatching { Knowledge.photosToWebp(root) }   // photos saved before as JPEG/PNG become WebP
                 return noStore(HttpResponse.json(JSONObject()
                     .put("entries", JSONArray(Knowledge.list(root).map { Knowledge.json(root, it) }))
                     .put("links", byHl)
