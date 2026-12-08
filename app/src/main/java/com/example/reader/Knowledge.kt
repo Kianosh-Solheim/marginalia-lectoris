@@ -12,7 +12,7 @@ import java.util.Locale
  * ready for Obsidian.
  *
  *  - Authors/<Full Name>.md   one note per person (every author in the library gets one; so can
- *                             anyone you read about). Photos go in Authors/Photos.
+ *                             anyone you read about). Photos go in Authors/Photos, as WebP.
  *  - Concepts/<Concept>.md    one note per idea ("Democracy").
  *  - Notes/<Title>.md         freehand notes, not tied to a book; can later become a person or concept.
  *
@@ -422,15 +422,48 @@ views:
         return listOf(File(photosDir(root), v), File(dir(root, Kind.PERSON), v), File(root, v)).firstOrNull { it.isFile }
     }
 
-    /** Saves a picture as the person's photo (Authors/Photos/<Name>.<ext>) and points the front matter at it. */
+    /** Saves a picture as the person's photo (Authors/Photos/<Name>.webp) and points the front matter at it. */
+    @Suppress("UNUSED_PARAMETER")
     fun setPhoto(root: File, name: String, bytes: ByteArray, ext: String): Entry {
         val e = read(root, Kind.PERSON, name) ?: throw NoSuchElementException("No such person.")
+        val webp = toWebp(bytes) ?: throw IllegalArgumentException("Could not read the picture.")
         photoFile(root, e)?.takeIf { it.parentFile?.canonicalPath == photosDir(root).canonicalPath }?.delete()
         val dir = photosDir(root).apply { mkdirs() }
-        val f = File(dir, e.name + "." + ext.lowercase(Locale.ROOT).ifBlank { "jpg" })
-        f.writeBytes(bytes)
+        val f = File(dir, e.name + ".webp")
+        f.writeBytes(webp)
         val fm = LinkedHashMap(e.fields); fm["photo"] = "[[" + f.name + "]]"
         return write(root, Entry(e.kind, e.name, fm, e.writing, e.tail, e.modified))
+    }
+
+    /** Any picture as WebP, at most 1200 px on its longest side (null if it cannot be read). */
+    private fun toWebp(bytes: ByteArray): ByteArray? = runCatching {
+        var b = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val max = maxOf(b.width, b.height)
+        if (max > 1200) { val k = 1200f / max; b = android.graphics.Bitmap.createScaledBitmap(b, (b.width * k).toInt().coerceAtLeast(1), (b.height * k).toInt().coerceAtLeast(1), true) }
+        val out = java.io.ByteArrayOutputStream()
+        @Suppress("DEPRECATION")
+        val fmt = if (android.os.Build.VERSION.SDK_INT >= 30) android.graphics.Bitmap.CompressFormat.WEBP_LOSSY else android.graphics.Bitmap.CompressFormat.WEBP
+        b.compress(fmt, 85, out)
+        out.toByteArray()
+    }.getOrNull()
+
+    /** Turns the photos already saved in Authors/Photos in another format into WebP (once; quick when none are left). */
+    fun photosToWebp(root: File) {
+        val dir = photosDir(root)
+        if (dir.listFiles { f -> f.isFile && !f.name.endsWith(".webp", true) }.isNullOrEmpty()) return
+        dir(root, Kind.PERSON).listFiles { f -> f.isFile && f.name.endsWith(".md", true) }.orEmpty().forEach { md ->
+            runCatching {
+                val e = read(root, Kind.PERSON, md.name.removeSuffix(".md").removeSuffix(".MD")) ?: return@runCatching
+                val f = photoFile(root, e) ?: return@runCatching
+                if (f.extension.equals("webp", true) || f.parentFile?.canonicalPath != dir.canonicalPath) return@runCatching
+                val webp = toWebp(f.readBytes()) ?: return@runCatching
+                val nf = File(dir, f.nameWithoutExtension + ".webp")
+                nf.writeBytes(webp)
+                val fm = LinkedHashMap(e.fields); fm["photo"] = "[[" + nf.name + "]]"
+                write(root, Entry(e.kind, e.name, fm, e.writing, e.tail, e.modified))
+                f.delete()
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------ JSON for the web view
