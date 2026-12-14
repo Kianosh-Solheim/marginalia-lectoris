@@ -16,12 +16,12 @@ import org.json.JSONObject
  * strip in the library, in a notification and in the web view. Older than three minutes counts as gone.
  */
 object CompanionStatus {
-    data class Job(val uuid: String, val title: String, val state: String, val frac: Double, val msg: String, val label: String) {
-        val active get() = state in setOf("queued", "transcribing", "matching", "sending", "send", "waiting")
+    data class Job(val uuid: String, val title: String, val state: String, val frac: Double, val msg: String, val label: String, val kind: String = "") {
+        val active get() = state in setOf("queued", "transcribing", "matching", "sending", "send", "waiting", "converting", "building")
         /** A short line: "Transcribing, 42% · about 12 min left". */
         fun line(): String = buildString {
             append(label.ifBlank { state })
-            if (state in setOf("transcribing", "sending")) append(", ${(frac * 100).toInt()}%")
+            if (state in setOf("transcribing", "sending", "converting")) append(", ${(frac * 100).toInt()}%")
             msg.substringAfter(" · ", "").takeIf { it.isNotBlank() && state == "transcribing" }?.let { append(" · ").append(it.substringBefore(" · on ")) }
         }
     }
@@ -44,7 +44,7 @@ object CompanionStatus {
         raw = JSONObject(o.toString()).put("receivedAt", received)
         val a = o.optJSONArray("jobs")
         val jobs = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map {
-            Job(it.optString("uuid"), it.optString("title"), it.optString("state"), it.optDouble("frac", 0.0), it.optString("msg"), it.optString("label"))
+            Job(it.optString("uuid"), it.optString("title"), it.optString("state"), it.optDouble("frac", 0.0), it.optString("msg"), it.optString("label"), it.optString("kind"))
         }
         state.value = Status(o.optString("computer", "the computer"), received, jobs)
         notify(ctx.applicationContext)
@@ -71,8 +71,8 @@ object CompanionStatus {
             finished += j.uuid
             if (lastNoteKey.contains(j.uuid)) runCatching {
                 nm.notify(NOTE_ID + 1 + (j.uuid.hashCode() and 0xffff), NotificationCompat.Builder(ctx, CHANNEL)
-                    .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Sync map ready: ${j.title}")
-                    .setContentText(j.msg.ifBlank { "The text now follows the audio." }).setContentIntent(open).setAutoCancel(true).build())
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(if (j.kind == "apple-epub") "EPUB for Apple Books ready: ${j.title}" else "Sync map ready: ${j.title}")
+                    .setContentText(j.msg.ifBlank { if (j.kind == "apple-epub") "It is in the book's folder." else "The text now follows the audio." }).setContentIntent(open).setAutoCancel(true).build())
             }
         }
         s.jobs.filter { it.active }.forEach { finished -= it.uuid }

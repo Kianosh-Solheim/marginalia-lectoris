@@ -88,6 +88,35 @@ object OggOpusPcm {
         }
     }
 
+    /**
+     * The whole file as 48 kHz PCM (mono, or stereo for a stereo stream), handed to [sink] a packet at a time
+     * (samples interleaved, the count is frames). The encoder's pre-skip is left out, and the stream ends where
+     * its last granule position says, so the length is the file's true length.
+     */
+    fun stream(f: File, sink: (pcm: ShortArray, frames: Int, channels: Int) -> Unit) {
+        val ix = index(f)
+        val ch = if (ix.channels >= 2) 2 else 1
+        val dec = org.concentus.OpusDecoder(48_000, ch)
+        val pcm = ShortArray(48_000 * 120 / 1000 * ch)
+        val end = (ix.granules.lastOrNull { it >= 0 } ?: Long.MAX_VALUE)   // in 48 kHz frames, pre-skip included
+        var at = 0L
+        RandomAccessFile(f, "r").use { raf ->
+            for (pkt in packets(raf, ix, ix.firstAudio)) {
+                if (pkt.isEmpty()) continue
+                var n = try { dec.decode(pkt, 0, pkt.size, pcm, 0, pcm.size / ch, false) }
+                catch (_: Exception) { val k = runCatching { org.concentus.OpusPacketInfo.getNumSamples(pkt, 0, pkt.size, 48_000) }.getOrDefault(0).coerceIn(0, pcm.size / ch); java.util.Arrays.fill(pcm, 0, k * ch, 0); k }
+                if (at + n > end) n = (end - at).toInt().coerceAtLeast(0)
+                val skip = (ix.preSkip - at).coerceIn(0, n.toLong()).toInt()
+                if (n > skip) {
+                    if (skip > 0) System.arraycopy(pcm, skip * ch, pcm, 0, (n - skip) * ch)
+                    sink(pcm, n - skip, ch)
+                }
+                at += n
+                if (at >= end) break
+            }
+        }
+    }
+
     /** 16 kHz mono 16-bit little-endian PCM of [lenMs] from [fromMs]. */
     fun window(f: File, fromMs: Long, lenMs: Long): ByteArray {
         val ix = index(f)

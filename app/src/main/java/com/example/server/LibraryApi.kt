@@ -125,6 +125,9 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 com.example.reader.CompanionStatus.update(context, JSONObject(req.bodyText(1024 * 1024)))
                 return HttpResponse.json(JSONObject().put("ok", true).toString())
             }
+            // What the tablet asks of the computer (an EPUB for Apple Books with its audio converted there)
+            s == listOf("companion", "requests") && m == "GET" -> return HttpResponse.json(JSONObject().put("requests", com.example.reader.ComputerExports.list(context)).toString())
+            s.size == 3 && s[0] == "companion" && s[1] == "requests" && m == "DELETE" -> { com.example.reader.ComputerExports.remove(context, s[2]); return HttpResponse.json("{\"ok\":true}") }
             s == listOf("companion", "status") && m == "GET" -> return HttpResponse.json(com.example.reader.CompanionStatus.json().toString())
             // A paired phone's notes: its changes (already on this tablet's clock) in, this tablet's changes since its last sync out.
             s == listOf("sync", "notes") && m == "POST" -> {
@@ -1474,8 +1477,40 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 HttpResponse.FileBody(f, "application/json")
             }
             rest == listOf("sync") && m == "POST" -> HttpResponse.json(withContext(Dispatchers.IO) { com.example.reader.AudiobookSync.saveMap(context, doc, JSONObject(req.bodyText(64 * 1024 * 1024))) }.toString())
+            // For Apple Books, with the audio converted on the computer (Marginalia Companion picks the request up)
+            rest == listOf("export-epub") && m == "POST" && req.query["on"] == "computer" ->
+                HttpResponse.json(JSONObject().put("queued", true).put("request", com.example.reader.ComputerExports.request(context, doc, req.query["narrator"].orEmpty())).toString())
+            // A file the computer converted to AAC for Apple Books: ?file=<index of the audio part>
+            rest == listOf("aac") && m == "PUT" -> {
+                val i = req.query["file"]?.toIntOrNull() ?: -1
+                val part = ab.files(context, doc.id).getOrNull(i) ?: throw NoSuchElementException("No such file")
+                require(req.contentLength > 0) { "The file is empty." }
+                val tmp = ab.incoming(context)
+                try {
+                    withContext(Dispatchers.IO) { tmp.outputStream().use { out -> req.body.copyTo(out, 256 * 1024) } }
+                    require(tmp.length() == req.contentLength) { "The upload was interrupted." }
+                    withContext(Dispatchers.IO) { com.example.reader.ComputerExports.saveConverted(context, doc.id, i, part.file, tmp) }
+                    HttpResponse.json("{\"ok\":true}")
+                } finally { tmp.delete() }
+            }
+            // In the background, for the web view: it asks for progress (export-status) and may cancel (DELETE)
+            rest == listOf("export-epub") && m == "POST" && req.query["background"] == "1" -> {
+                com.example.reader.AudiobookEpub.start(context, doc, apple = req.query["apple"] == "1", narrator = req.query["narrator"].orEmpty())
+                HttpResponse.json("{\"started\":true}")
+            }
+            rest == listOf("export-epub") && m == "DELETE" -> {
+                com.example.reader.AudiobookEpub.jobs[doc.id]?.cancel = true
+                HttpResponse.json("{\"ok\":true}")
+            }
+            rest == listOf("export-status") && m == "GET" -> {
+                val j = com.example.reader.AudiobookEpub.jobs[doc.id] ?: throw NoSuchElementException("No export running.")
+                val o = JSONObject().put("msg", j.msg).put("done", j.done)
+                j.error?.let { o.put("error", it) }
+                j.result?.let { r -> o.put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed) }
+                HttpResponse.json(o.toString())
+            }
             rest == listOf("export-epub") && m == "POST" -> {
-                val r = withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.export(context, doc) }
+                val r = withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.export(context, doc, apple = req.query["apple"] == "1", narrator = req.query["narrator"].orEmpty()) }
                 HttpResponse.json(JSONObject().put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed).toString())
             }
             rest == listOf("sync-info") && m == "GET" -> HttpResponse.json(com.example.reader.AudiobookSync.info(context, doc).toString())

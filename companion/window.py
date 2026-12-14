@@ -143,6 +143,8 @@ def run():
     def jobs_by_book():
         out = {}
         for j in store.jobs():
+            if j.get("kind") == "apple-epub":
+                continue  # an Apple Books EPUB is not the book's sync map (it shows in the queue)
             out[j.get("uuid")] = j  # newest wins (sorted by created)
         return out
 
@@ -447,7 +449,7 @@ def run():
                 code, lname, how = store.book_language(j.get("uuid") or "")
                 lang = lname + (" (guessed)" if how.startswith("guessed") else "")
                 label = store.STATES.get(j.get("state"), j.get("state"))
-                if j.get("state") in ("transcribing", "sending"):
+                if j.get("state") in ("transcribing", "sending", "converting"):
                     label += f", {int(j.get('frac', 0) * 100)}%"
                 tv.insert("", "end", iid=j["id"], text=f"{i}.  {j.get('title')}",
                           values=(lang, core.MODELS.get(j.get("model"), {}).get("label", j.get("model")).split(" (")[0], label))

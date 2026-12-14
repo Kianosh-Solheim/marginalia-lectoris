@@ -30,6 +30,11 @@ working on; **Open the library** opens its window.
    audio files if the tablet doesn't have them yet (it checks: files of exactly the same size are not sent again).
    If the tablet has *other* audio for the book, the companion asks before replacing it.
 
+5. **EPUB for Apple Books:** on the tablet, *Export EPUB with audio…* → *For Apple Books* → *The computer*. The
+   companion picks the request up the next time it reaches the tablet, copies each audio file Apple Books cannot
+   play (all but MP3 and AAC) here one at a time, converts it to AAC, sends it back, and the tablet then builds
+   “<Title> – with audio (Apple Books).epub” in the book's folder. It shows in the queue like any other job.
+
 **The queue** (Queue… in the window): one book at a time, from the top. Move books up and down, and see each
 book's language (from the book, or guessed from its text) and speech model; the model can change until a book
 has started. When you add a book, the model is suggested from its language, with a warning if they don't fit.

@@ -589,16 +589,72 @@ async function abReaderAttach(ctx, viewer, d, bar, root) {
   };
 }
 
-/** Builds “<Title> – with audio.epub” in the book's folder on the tablet, then offers it for download. */
+/**
+ * Builds “<Title> – with audio.epub” in the book's folder on the tablet, then offers it for download.
+ * “For Apple Books” makes “<Title> – with audio (Apple Books).epub” instead: audio that is not MP3 or AAC
+ * is converted to AAC first, since Apple Books plays nothing else inside an EPUB.
+ */
 function abExportEpub(d) {
-  confirmBox('Export the EPUB with the audio built in?',
-    'A copy of the EPUB is made in the book’s folder on the tablet, with the audio files and the sync inside (EPUB 3 Media Overlays) — other reading apps can then read it aloud with the text following. Your EPUB is not changed. The copy is as large as the book and the audio together.',
-    'Export', async () => {
-      toast('Building the EPUB on the tablet… (large audiobooks take a minute or two)', 0);
-      try {
-        const r = await api(`doc/${d.id}/audiobook/export-epub`, { method: 'POST', timeout: 1800000 });
-        toast(`Saved in the book’s folder: ${r.name} (${fmtSize(r.size)}) · ${r.placed} of ${r.sentences} sentences marked`, 6000);
-        download(`doc/${d.id}/files?rel=${encodeURIComponent(r.name)}&download=1`, 'Downloading…');
-      } catch (e) { fail(e); }
-    });
+  modal((box, close) => {
+    const apple = h('input', { type: 'checkbox' });
+    const onPc = h('input', { type: 'radio', name: 'abwhere' }), onTab = h('input', { type: 'radio', name: 'abwhere', checked: true });
+    const pcNote = h('span', { class: 'muted' }, '');
+    const narrator = h('input', { type: 'text', placeholder: 'Narrator (optional)', style: { width: '100%', marginTop: '8px' } });
+    const where = h('div', { style: { margin: '6px 0 0 24px', display: 'none' } },
+      h('div', null, 'Convert the audio on:'),
+      h('label', { class: 'row', style: { gap: '6px' } }, onTab, 'This tablet'),
+      h('label', { class: 'row', style: { gap: '6px' } }, onPc, 'The computer (Marginalia Companion) — much faster ', pcNote));
+    apple.addEventListener('change', () => { where.style.display = apple.checked ? '' : 'none'; });
+    api('companion/status').then(st => {
+      const seen = st && st.computer && st.age < 180000;
+      pcNote.textContent = seen ? `· ${st.computer} is connected` : '· not connected now: it starts when the companion next reaches the tablet';
+      if (seen) { onPc.checked = true; }
+    }).catch(() => { pcNote.textContent = ''; });
+    box.append(
+      h('h2', null, 'Export the EPUB with the audio built in?'),
+      h('p', null, 'A copy of the EPUB is made in the book’s folder on the tablet, with the audio files and the sync inside (EPUB 3 Media Overlays) — other reading apps can then read it aloud with the text following. Your EPUB is not changed. The copy is as large as the book and the audio together.'),
+      h('label', { class: 'row', style: { gap: '6px', alignItems: 'flex-start' } }, apple,
+        h('span', null, h('b', null, 'For Apple Books'), ' — Apple Books plays only MP3 and AAC, so any other audio (Opus, Ogg, FLAC, WAV …) is converted to AAC first. MP3 and AAC files are kept as they are. Converting takes a while for a long audiobook.')),
+      where,
+      narrator,
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: close }, 'Cancel'),
+        h('button', { class: 'btn fill', onclick: () => { const n = narrator.value.trim(); close(); if (apple.checked && onPc.checked) onComputer(n); else run(apple.checked, n); } }, 'Export'))
+    );
+  });
+  async function onComputer(narr) {
+    try {
+      await api(`doc/${d.id}/audiobook/export-epub?apple=1&on=computer&narrator=${encodeURIComponent(narr)}`, { method: 'POST' });
+      toast('Sent to the computer. Marginalia Companion converts the audio and the EPUB appears in the book’s folder; its progress shows on the book.', 7000);
+    } catch (e) { fail(e); }
+  }
+  /** Runs on the tablet in the background; a small window shows what it is doing and can cancel it. */
+  async function run(forApple, narr) {
+    try {
+      await api(`doc/${d.id}/audiobook/export-epub?background=1&apple=${forApple ? 1 : 0}&narrator=${encodeURIComponent(narr)}`, { method: 'POST' });
+    } catch (e) { fail(e); return; }
+    let stop = false, closeIt = () => {};
+    const line = h('p', null, 'Starting…');
+    const cancel = h('button', { class: 'btn', onclick: async () => {
+      cancel.disabled = true; line.textContent = 'Cancelling…';
+      try { await api(`doc/${d.id}/audiobook/export-epub`, { method: 'DELETE' }); } catch (e) { fail(e); }
+    } }, 'Cancel export');
+    modal((box, close) => {
+      closeIt = close;
+      box.append(h('h2', null, forApple ? 'Building the EPUB for Apple Books' : 'Building the EPUB with audio'), line,
+        h('p', { class: 'muted' }, 'You may close this window: the export goes on on the tablet.'),
+        h('div', { class: 'foot' }, cancel, h('button', { class: 'btn', onclick: close }, 'Hide')));
+    }, () => { stop = true; });
+    while (true) {
+      await new Promise(res => setTimeout(res, 1500));
+      let st;
+      try { st = await api(`doc/${d.id}/audiobook/export-status`); } catch (_) { continue; }
+      if (!st.done) { if (!stop) line.textContent = st.msg; continue; }
+      closeIt();
+      if (st.error) { toast(st.error === 'Cancelled.' ? 'Export cancelled.' : 'Export failed: ' + st.error, 6000); return; }
+      toast(`Saved in the book’s folder: ${st.name} (${fmtSize(st.size)}) · ${st.placed} of ${st.sentences} sentences marked`, 6000);
+      download(`doc/${d.id}/files?rel=${encodeURIComponent(st.name)}&download=1`, 'Downloading…');
+      return;
+    }
+  }
 }
