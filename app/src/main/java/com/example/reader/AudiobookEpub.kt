@@ -24,13 +24,18 @@ import java.util.zip.ZipOutputStream
  * sentence of the sync map gets an id in the text (a <span>, or its paragraph when the sentence crosses other
  * markup), and one SMIL file per chapter says where in the audio each sentence is. The original EPUB is not touched.
  * The copy lies in the book's folder: “<Title> – with audio.epub”.
+ *
+ * With [export]'s `apple`, the copy is made for Apple Books, which plays only MP3 and AAC inside an EPUB:
+ * MP3 and AAC (.m4a/.m4b) go in as they are, every other audio file (Opus, Ogg, FLAC, WAV, raw .aac …) is
+ * converted to AAC in an .m4a first, with its length kept so the sync stays right. Its name ends in
+ * “(Apple Books).epub”, so both copies can lie side by side.
  */
 object AudiobookEpub {
     private val BLOCKS = setOf("p", "li", "div", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "dd", "dt", "figcaption", "section", "aside", "pre")
 
     data class Result(val file: File, val sentences: Int, val placed: Int)
 
-    suspend fun export(ctx: Context, doc: DocumentEntity, progress: (String) -> Unit = {}): Result {
+    suspend fun export(ctx: Context, doc: DocumentEntity, apple: Boolean = false, progress: (String) -> Unit = {}): Result {
         val src = File(doc.filePath)
         require(src.extension.equals("epub", true)) { "Only an EPUB book can get the audio built in (this one is ${src.extension.uppercase(Locale.ROOT)})." }
         val mapFile = AudiobookSync.map(ctx, doc) ?: throw IllegalArgumentException("Sync the audiobook with the text first.")
@@ -51,6 +56,9 @@ object AudiobookEpub {
             opf.outputSettings().syntax(Document.OutputSettings.Syntax.xml).prettyPrint(false).escapeMode(Entities.EscapeMode.xhtml)
             val manifest = opf.selectFirst("manifest") ?: throw IllegalArgumentException("Not a valid EPUB (no manifest).")
             val items = manifest.select("item")
+            if (apple) require((opf.selectFirst("package")?.attr("version") ?: "").startsWith("3")) {
+                "Apple Books reads the audio only in an EPUB 3 book, and this one is EPUB ${opf.selectFirst("package")?.attr("version")?.ifBlank { "2" } ?: "2"}. Convert it to EPUB 3 first."
+            }
             fun full(href: String) = if (opfDir.isEmpty()) href else "$opfDir/$href"
 
             // Sentences by chapter file (its name), in order.
@@ -63,9 +71,18 @@ object AudiobookEpub {
             }
             val nextT = LongArray(sents.length()) { k -> if (k + 1 < sents.length()) sents.getJSONObject(k + 1).optLong("t") else total }
 
+            // For Apple Books: every file that is not MP3 or AAC, converted to AAC first (into a folder that is removed afterwards).
+            val work = File(ctx.cacheDir, "apple-epub-${doc.id}").apply { deleteRecursively() }
+            val sources: List<File> = parts.mapIndexed { i, p ->
+                if (!apple || !AacTranscoder.needsConverting(p.file)) p.file
+                else File(work, "%02d.m4a".format(i + 1)).also { dst ->
+                    AacTranscoder.toM4a(p.file, dst) { pc -> progress("Converting the audio ${i + 1} of ${parts.size} to AAC for Apple Books… $pc%") }
+                }
+            }
+
             // Audio inside the book: audio/01.mp3 …
-            val audioNames = parts.mapIndexed { i, p ->
-                val ext = p.file.extension.lowercase(Locale.ROOT).let { if (it == "m4b") "m4a" else it }
+            val audioNames = sources.mapIndexed { i, f ->
+                val ext = f.extension.lowercase(Locale.ROOT).let { if (it == "m4b" || (apple && it == "mp4")) "m4a" else it }
                 "audio/%02d.%s".format(i + 1, ext)
             }
             fun clip(ms: Long): Pair<Int, Long> { val i = parts.indexOfLast { it.startMs <= ms }.coerceAtLeast(0); return i to (ms - parts[i].startMs).coerceAtLeast(0) }
@@ -159,7 +176,7 @@ object AudiobookEpub {
             changed[opfPath] = opf.outerHtml().toByteArray(Charsets.UTF_8)
 
             // The new EPUB: mimetype first and stored, then everything else, then the audio (not compressed again).
-            val out = File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) + " – with audio.epub")
+            val out = File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) + (if (apple) " – with audio (Apple Books).epub" else " – with audio.epub"))
             val tmp = File(out.parentFile, ".${out.name}.part")
             progress("Writing the EPUB…")
             ZipOutputStream(tmp.outputStream().buffered(1 shl 16)).use { zo ->
@@ -177,11 +194,12 @@ object AudiobookEpub {
                 }
                 for ((name, bytes) in changed) { if (!seen.add(name)) continue; zo.putNextEntry(ZipEntry(name)); zo.write(bytes); zo.closeEntry() }
                 zo.setLevel(Deflater.NO_COMPRESSION)
-                parts.forEachIndexed { i, p ->
+                parts.indices.forEach { i ->
                     progress("Adding the audio ${i + 1} of ${parts.size}…")
-                    zo.putNextEntry(ZipEntry(full(audioNames[i]))); p.file.inputStream().use { it.copyTo(zo, 1 shl 16) }; zo.closeEntry()
+                    zo.putNextEntry(ZipEntry(full(audioNames[i]))); sources[i].inputStream().use { it.copyTo(zo, 1 shl 16) }; zo.closeEntry()
                 }
             }
+            work.deleteRecursively()
             if (out.exists()) out.delete()
             check(tmp.renameTo(out)) { "Could not save the EPUB." }
             return Result(out, sents.length(), placed)

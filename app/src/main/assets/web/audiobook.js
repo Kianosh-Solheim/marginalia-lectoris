@@ -589,16 +589,30 @@ async function abReaderAttach(ctx, viewer, d, bar, root) {
   };
 }
 
-/** Builds “<Title> – with audio.epub” in the book's folder on the tablet, then offers it for download. */
+/**
+ * Builds “<Title> – with audio.epub” in the book's folder on the tablet, then offers it for download.
+ * “For Apple Books” makes “<Title> – with audio (Apple Books).epub” instead: audio that is not MP3 or AAC
+ * is converted to AAC first, since Apple Books plays nothing else inside an EPUB.
+ */
 function abExportEpub(d) {
-  confirmBox('Export the EPUB with the audio built in?',
-    'A copy of the EPUB is made in the book’s folder on the tablet, with the audio files and the sync inside (EPUB 3 Media Overlays) — other reading apps can then read it aloud with the text following. Your EPUB is not changed. The copy is as large as the book and the audio together.',
-    'Export', async () => {
-      toast('Building the EPUB on the tablet… (large audiobooks take a minute or two)', 0);
+  modal((box, close) => {
+    const apple = h('input', { type: 'checkbox' });
+    box.append(
+      h('h2', null, 'Export the EPUB with the audio built in?'),
+      h('p', null, 'A copy of the EPUB is made in the book’s folder on the tablet, with the audio files and the sync inside (EPUB 3 Media Overlays) — other reading apps can then read it aloud with the text following. Your EPUB is not changed. The copy is as large as the book and the audio together.'),
+      h('label', { class: 'row', style: { gap: '6px', alignItems: 'flex-start' } }, apple,
+        h('span', null, h('b', null, 'For Apple Books'), ' — Apple Books plays only MP3 and AAC, so any other audio (Opus, Ogg, FLAC, WAV …) is converted to AAC first. MP3 and AAC files are kept as they are. Converting takes a while for a long audiobook.')),
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: close }, 'Cancel'),
+        h('button', { class: 'btn fill', onclick: () => { close(); run(apple.checked); } }, 'Export'))
+    );
+  });
+  async function run(forApple) {
+      toast(forApple ? 'Building the EPUB for Apple Books on the tablet… (converting the audio can take several minutes)' : 'Building the EPUB on the tablet… (large audiobooks take a minute or two)', 0);
       try {
-        const r = await api(`doc/${d.id}/audiobook/export-epub`, { method: 'POST', timeout: 1800000 });
+        const r = await api(`doc/${d.id}/audiobook/export-epub${forApple ? '?apple=1' : ''}`, { method: 'POST', timeout: forApple ? 7200000 : 1800000 });
         toast(`Saved in the book’s folder: ${r.name} (${fmtSize(r.size)}) · ${r.placed} of ${r.sentences} sentences marked`, 6000);
         download(`doc/${d.id}/files?rel=${encodeURIComponent(r.name)}&download=1`, 'Downloading…');
       } catch (e) { fail(e); }
-    });
+  }
 }
