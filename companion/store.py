@@ -84,6 +84,8 @@ STATES = {
     "matching": "Matching the sentences",
     "send": "Ready, waits for the tablet",
     "sending": "Sending to the tablet",
+    "converting": "Converting the audio for Apple Books",
+    "building": "The tablet builds the EPUB",
     "done": "Synced",
     "paused": "Paused",
     "waiting": "Waits for the tablet",

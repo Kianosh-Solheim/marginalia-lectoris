@@ -597,16 +597,35 @@ async function abReaderAttach(ctx, viewer, d, bar, root) {
 function abExportEpub(d) {
   modal((box, close) => {
     const apple = h('input', { type: 'checkbox' });
+    const onPc = h('input', { type: 'radio', name: 'abwhere' }), onTab = h('input', { type: 'radio', name: 'abwhere', checked: true });
+    const pcNote = h('span', { class: 'muted' }, '');
+    const where = h('div', { style: { margin: '6px 0 0 24px', display: 'none' } },
+      h('div', null, 'Convert the audio on:'),
+      h('label', { class: 'row', style: { gap: '6px' } }, onTab, 'This tablet'),
+      h('label', { class: 'row', style: { gap: '6px' } }, onPc, 'The computer (Marginalia Companion) — much faster ', pcNote));
+    apple.addEventListener('change', () => { where.style.display = apple.checked ? '' : 'none'; });
+    api('companion/status').then(st => {
+      const seen = st && st.computer && st.age < 180000;
+      pcNote.textContent = seen ? `· ${st.computer} is connected` : '· not connected now: it starts when the companion next reaches the tablet';
+      if (seen) { onPc.checked = true; }
+    }).catch(() => { pcNote.textContent = ''; });
     box.append(
       h('h2', null, 'Export the EPUB with the audio built in?'),
       h('p', null, 'A copy of the EPUB is made in the book’s folder on the tablet, with the audio files and the sync inside (EPUB 3 Media Overlays) — other reading apps can then read it aloud with the text following. Your EPUB is not changed. The copy is as large as the book and the audio together.'),
       h('label', { class: 'row', style: { gap: '6px', alignItems: 'flex-start' } }, apple,
         h('span', null, h('b', null, 'For Apple Books'), ' — Apple Books plays only MP3 and AAC, so any other audio (Opus, Ogg, FLAC, WAV …) is converted to AAC first. MP3 and AAC files are kept as they are. Converting takes a while for a long audiobook.')),
+      where,
       h('div', { class: 'foot' },
         h('button', { class: 'btn', onclick: close }, 'Cancel'),
-        h('button', { class: 'btn fill', onclick: () => { close(); run(apple.checked); } }, 'Export'))
+        h('button', { class: 'btn fill', onclick: () => { close(); if (apple.checked && onPc.checked) onComputer(); else run(apple.checked); } }, 'Export'))
     );
   });
+  async function onComputer() {
+    try {
+      await api(`doc/${d.id}/audiobook/export-epub?apple=1&on=computer`, { method: 'POST' });
+      toast('Sent to the computer. Marginalia Companion converts the audio and the EPUB appears in the book’s folder; its progress shows on the book.', 7000);
+    } catch (e) { fail(e); }
+  }
   async function run(forApple) {
       toast(forApple ? 'Building the EPUB for Apple Books on the tablet… (converting the audio can take several minutes)' : 'Building the EPUB on the tablet… (large audiobooks take a minute or two)', 0);
       try {

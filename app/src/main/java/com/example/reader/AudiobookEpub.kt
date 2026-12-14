@@ -75,7 +75,8 @@ object AudiobookEpub {
             val work = File(ctx.cacheDir, "apple-epub-${doc.id}").apply { deleteRecursively() }
             val sources: List<File> = parts.mapIndexed { i, p ->
                 if (!apple || !AacTranscoder.needsConverting(p.file)) p.file
-                else File(work, "%02d.m4a".format(i + 1)).also { dst ->
+                else ComputerExports.converted(ctx, doc.id, i, p.file)   // converted on the computer already
+                    ?: File(work, "%02d.m4a".format(i + 1)).also { dst ->
                     AacTranscoder.toM4a(p.file, dst) { pc -> progress("Converting the audio ${i + 1} of ${parts.size} to AAC for Apple Books… $pc%") }
                 }
             }
@@ -200,6 +201,7 @@ object AudiobookEpub {
                 }
             }
             work.deleteRecursively()
+            if (apple) ComputerExports.clearConverted(ctx, doc.id)
             if (out.exists()) out.delete()
             check(tmp.renameTo(out)) { "Could not save the EPUB." }
             return Result(out, sents.length(), placed)

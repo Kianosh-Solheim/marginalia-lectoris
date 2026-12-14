@@ -242,8 +242,31 @@ class Tablet:
 
     def upload_audio(self, doc_id, path, progress=lambda done, total: None):
         """Sends one audio file to the book's audiobook on the tablet (streamed)."""
+        q = urllib.parse.urlencode({"name": os.path.basename(path)})
+        return self._send_file("POST", f"doc/{doc_id}/audiobook/file?{q}", path, progress)
+
+    def upload_aac(self, doc_id, index, path, progress=lambda done, total: None):
+        """Sends audio part [index], converted to AAC here, for the book's Apple Books EPUB."""
+        return self._send_file("PUT", f"doc/{doc_id}/audiobook/aac?file={int(index)}", path, progress)
+
+    def requests(self):
+        """What the tablet asks of this computer (EPUBs for Apple Books). An older tablet app has none."""
+        try:
+            return self._req("GET", "companion/requests", timeout=20).get("requests", [])
+        except TabletError as e:
+            if e.code == 404:
+                return []
+            raise
+
+    def done_request(self, request_id):
+        self._req("DELETE", f"companion/requests/{urllib.parse.quote(request_id)}", timeout=20)
+
+    def export_epub_apple(self, doc_id):
+        """The tablet builds the Apple Books EPUB, with the AAC files sent from here."""
+        return self._req("POST", f"doc/{doc_id}/audiobook/export-epub?apple=1", timeout=3600)
+
+    def _send_file(self, method, api_path, path, progress):
         size = os.path.getsize(path)
-        name = os.path.basename(path)
 
         class Reader:
             def __init__(self, f):
@@ -254,12 +277,11 @@ class Tablet:
                 self.done += len(b)
                 progress(self.done, size)
                 return b
-        q = urllib.parse.urlencode({"name": name})
         headers = {"X-Marginalia": "1", "Content-Type": "application/octet-stream", "Content-Length": str(size)}
         if self.key:
             headers["Authorization"] = "Bearer " + self.key
         with open(path, "rb") as f:
-            req = urllib.request.Request(f"{self.base}/api/doc/{doc_id}/audiobook/file?{q}", data=Reader(f), method="POST", headers=headers)
+            req = urllib.request.Request(f"{self.base}/api/{api_path}", data=Reader(f), method=method, headers=headers)
             try:
                 with self.opener.open(req, timeout=1800) as r:
                     return json.loads(r.read().decode("utf-8") or "{}")
@@ -587,3 +609,81 @@ def self_test():
     step("self-test ok")
 
 
+
+
+# ---------------------------------------------------------------------- audio for Apple Books
+
+AAC_RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
+
+
+def needs_aac(path):
+    """Apple Books plays only MP3 and AAC (in .m4a/.m4b/.mp4) inside an EPUB; everything else is converted."""
+    import av
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        with av.open(path) as c:
+            codec = c.streams.audio[0].codec_context.name
+    except Exception:
+        return True
+    if ext == ".mp3" and codec in ("mp3", "mp3float"):
+        return False
+    if ext in (".m4a", ".m4b", ".mp4") and codec == "aac":
+        return False
+    return True
+
+
+def to_m4a(src, dst, stop=None, progress=lambda frac: None):
+    """
+    [src] as AAC-LC in an .m4a at [dst], keeping its sample rate (44.1 kHz if AAC has no such rate) and its
+    length, so the sync times stay right. Mono stays mono; more than two channels become stereo.
+    Returns False when stopped.
+    """
+    import av
+    part = dst + ".part"
+    with av.open(src) as inp:
+        ins = inp.streams.audio[0]
+        cc = ins.codec_context
+        rate = cc.sample_rate if cc.sample_rate in AAC_RATES else 44100
+        channels = cc.layout.nb_channels if cc.layout else 1
+        layout = "mono" if channels <= 1 else "stereo"
+        dur = float(ins.duration * ins.time_base) if ins.duration else (inp.duration / 1e6 if inp.duration else 0.0)
+        with av.open(part, "w", format="ipod") as out:
+            os_ = out.add_stream("aac", rate=rate, layout=layout)
+            os_.bit_rate = 64000 if layout == "mono" else 96000
+            resampler = av.AudioResampler(format="fltp", layout=layout, rate=rate)
+            fifo = av.AudioFifo()
+            size = os_.codec_context.frame_size or 1024
+            last = -1
+
+            def push(frames):
+                for f in frames:
+                    f.pts = None
+                    fifo.write(f)
+                while fifo.samples >= size:
+                    for pkt in os_.encode(fifo.read(size)):
+                        out.mux(pkt)
+            for frame in inp.decode(ins):
+                if stop is not None and stop.is_set():
+                    break
+                push(resampler.resample(frame))
+                if dur and frame.time is not None:
+                    pc = int(frame.time / dur * 100)
+                    if pc != last:
+                        last = pc
+                        progress(min(1.0, frame.time / dur))
+            else:
+                push(resampler.resample(None))
+                rest = fifo.read()
+                if rest is not None:
+                    for pkt in os_.encode(rest):
+                        out.mux(pkt)
+                for pkt in os_.encode(None):
+                    out.mux(pkt)
+    if stop is not None and stop.is_set():
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        return False
+    os.replace(part, dst)
+    return True

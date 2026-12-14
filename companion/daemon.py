@@ -9,6 +9,7 @@ The library window is a separate process (window.py); the two share the files in
 control channel on 127.0.0.1 (open the window, wake up, quit), which also keeps this to one copy.
 """
 import os
+import shutil
 import platform
 import socket
 import subprocess
@@ -113,7 +114,8 @@ class Daemon:
                 continue
             body = {"computer": socket.gethostname(), "paused": self.paused, "jobs": [
                 {"uuid": j.get("uuid"), "title": j.get("title"), "state": j.get("state"), "frac": round(j.get("frac", 0.0), 4),
-                 "msg": j.get("msg", ""), "label": store.STATES.get(j.get("state"), j.get("state")), "model": j.get("model")} for j in js]}
+                 "msg": j.get("msg", ""), "label": "EPUB ready" if j.get("kind") == "apple-epub" and j.get("state") == "done" else store.STATES.get(j.get("state"), j.get("state")), "model": j.get("model"),
+                 "kind": j.get("kind", "")} for j in js]}
             try:
                 t._req("PUT", "companion/status", body, timeout=8)
                 p["last"], p["key"] = now, key
@@ -165,7 +167,7 @@ class Daemon:
         if msg is not None:
             j["msg"] = msg
         store.save_job(j)
-        if j.get("state") in ("transcribing", "matching", "sending"):
+        if j.get("state") in ("transcribing", "matching", "sending", "converting", "building"):
             self.current = (j["id"], j["title"], j.get("frac", 0.0), j.get("msg", ""))
         elif self.current and self.current[0] == j["id"]:
             self.current = None
@@ -205,6 +207,7 @@ class Daemon:
             store.save_settings(s)
         try:
             self.refresh_library(t)
+            self.take_requests(t)
             for j in store.jobs():
                 if j.get("state") == "send":
                     self.send(t, j)
@@ -215,6 +218,17 @@ class Daemon:
         self.wake_jobs.set()  # a job waiting for the tablet can go on
         if self.reachable and not self._texts_busy:
             threading.Thread(target=self.cache_texts, daemon=True).start()
+
+    def take_requests(self, t):
+        """The tablet's requests (an EPUB for Apple Books with its audio converted here) become jobs, once each."""
+        have = {j.get("request") for j in store.jobs()}
+        for rq in t.requests():
+            if rq.get("kind") != "apple-epub" or rq.get("id") in have:
+                continue
+            j = store.new_job({"uuid": rq.get("uuid"), "id": rq.get("docId"), "title": rq.get("title", "")}, "tablet", model="")
+            j.update({"kind": "apple-epub", "request": rq.get("id"), "msg": "Asked for by the tablet"})
+            store.save_job(j)
+            self.wake_jobs.set()
 
     def refresh_library(self, t):
         docs = []
@@ -366,7 +380,7 @@ class Daemon:
             except Exception as e:
                 traceback.print_exc()
                 self.set_job(j, "error", msg=(str(e) or e.__class__.__name__) + " (Details: Settings → Open the log.)")
-            if self.stop_job.is_set() and j.get("state") in ("transcribing", "matching"):
+            if self.stop_job.is_set() and j.get("state") in ("transcribing", "matching", "converting"):
                 self.set_job(j, "queued", msg="Paused. What is done is kept.")
             self.current = None
             self.publish()
@@ -374,7 +388,7 @@ class Daemon:
     def next_job(self):
         for j in store.jobs():
             st = j.get("state")
-            if st in ("queued", "transcribing", "matching"):
+            if st in ("queued", "transcribing", "matching") or (j.get("kind") == "apple-epub" and st in ("converting", "building", "sending")):
                 if j.get("source") == "tablet" and not self.reachable and not j.get("ab"):
                     if st != "waiting":
                         self.set_job(j, "waiting", msg="Starts when the tablet is on this Wi-Fi.")
@@ -402,6 +416,8 @@ class Daemon:
         return log
 
     def run_job(self, j):
+        if j.get("kind") == "apple-epub":
+            return self.run_apple_job(j)
         model = j.get("model") or "pc_en_exact"
         if j.get("source") == "tablet" and store.settings().get("copyAudio", True) and not j.get("stream"):
             return self.run_copy_job(j, model)
@@ -422,6 +438,50 @@ class Daemon:
                     pass
             return
         self.run_files_job(j, model)
+
+    # ------------------------------------------------------------------ an EPUB for Apple Books, its audio converted here
+
+    def run_apple_job(self, j):
+        """
+        Copies each audio file Apple Books cannot play (all but MP3 and AAC) from the tablet, converts it to AAC,
+        sends it back, then has the tablet build the EPUB with them. One file at a time, so little disk is used.
+        """
+        t = self.tablet(3)
+        if not t or not self.reachable:
+            raise core.Unreachable("The tablet is not on this Wi-Fi.")
+        ab = t.audiobook(j["docId"])
+        files = ab.get("files", [])
+        if not files:
+            raise RuntimeError("The book has no audiobook on the tablet.")
+        work = self.copy_dir(j)
+        os.makedirs(work, exist_ok=True)
+        n = len(files)
+        for i, f in enumerate(files):
+            ext = os.path.splitext(f.get("name") or "")[1].lower() or ".audio"
+            src = os.path.join(work, f"{i + 1:02d}{ext}")
+            dst = os.path.join(work, f"{i + 1:02d}-aac.m4a")
+            if not os.path.isfile(dst):
+                self.set_job(j, "converting", i / n, f"Copying audio {i + 1} of {n} from the tablet…")
+                if not t.download_audio(j["docId"], i, src, lambda done, total, i=i: self.set_job(j, "converting", (i + 0.3 * done / max(total, 1)) / n), stop=self.stop_job):
+                    return
+                if not core.needs_aac(src):
+                    os.remove(src)
+                    continue
+                self.set_job(j, "converting", (i + 0.3) / n, f"Converting audio {i + 1} of {n} to AAC…")
+                if not core.to_m4a(src, dst, self.stop_job, lambda fr, i=i: self.set_job(j, "converting", (i + 0.3 + 0.6 * fr) / n)):
+                    return
+                os.remove(src)
+            self.set_job(j, "converting", (i + 0.9) / n, f"Sending audio {i + 1} of {n} to the tablet…")
+            t.upload_aac(j["docId"], i, dst, lambda done, total, i=i: self.set_job(j, "converting", (i + 0.9 + 0.1 * done / max(total, 1)) / n))
+            os.remove(dst)
+        self.set_job(j, "building", 1.0, "The tablet is building the EPUB…")
+        r = t.export_epub_apple(j["docId"])
+        try:
+            t.done_request(j["request"])
+        except core.TabletError:
+            pass
+        shutil.rmtree(work, ignore_errors=True)
+        self.set_job(j, "done", 1.0, f"Saved in the book's folder on the tablet: {r.get('name', 'the EPUB')}")
 
     # ------------------------------------------------------------------ the tablet's audiobook, copied here first
 
