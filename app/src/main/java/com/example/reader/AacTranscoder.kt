@@ -51,7 +51,7 @@ object AacTranscoder {
         val errors = ArrayList<String>()
         for (name in (if (mime != null) listOf<String?>(null) + decoders else emptyList())) {
             try { Writer(dst).use { w -> decodeWith(src, name, w, progress) }; return }
-            catch (t: Throwable) { dst.delete(); errors += "${name ?: "default decoder"}: ${t.message ?: t.javaClass.simpleName}" }
+            catch (t: Throwable) { dst.delete(); if (t is AudiobookEpub.Cancelled) throw t; errors += "${name ?: "default decoder"}: ${t.message ?: t.javaClass.simpleName}" }
         }
         if (opus) {
             try {
@@ -65,7 +65,7 @@ object AacTranscoder {
                     }
                 }
                 return
-            } catch (t: Throwable) { dst.delete(); errors += "in the app: ${t.message ?: t.javaClass.simpleName}" }
+            } catch (t: Throwable) { dst.delete(); if (t is AudiobookEpub.Cancelled) throw t; errors += "in the app: ${t.message ?: t.javaClass.simpleName}" }
         }
         throw IllegalStateException("Could not convert “${src.name}” to AAC. " + errors.distinct().joinToString("; ").ifBlank { "Android cannot read it." })
     }

@@ -261,9 +261,10 @@ class Tablet:
     def done_request(self, request_id):
         self._req("DELETE", f"companion/requests/{urllib.parse.quote(request_id)}", timeout=20)
 
-    def export_epub_apple(self, doc_id):
+    def export_epub_apple(self, doc_id, narrator=""):
         """The tablet builds the Apple Books EPUB, with the AAC files sent from here."""
-        return self._req("POST", f"doc/{doc_id}/audiobook/export-epub?apple=1", timeout=3600)
+        q = urllib.parse.urlencode({"apple": "1", "narrator": narrator or ""})
+        return self._req("POST", f"doc/{doc_id}/audiobook/export-epub?{q}", timeout=3600)
 
     def _send_file(self, method, api_path, path, progress):
         size = os.path.getsize(path)

@@ -226,7 +226,7 @@ class Daemon:
             if rq.get("kind") != "apple-epub" or rq.get("id") in have:
                 continue
             j = store.new_job({"uuid": rq.get("uuid"), "id": rq.get("docId"), "title": rq.get("title", "")}, "tablet", model="")
-            j.update({"kind": "apple-epub", "request": rq.get("id"), "msg": "Asked for by the tablet"})
+            j.update({"kind": "apple-epub", "request": rq.get("id"), "narrator": rq.get("narrator", ""), "msg": "Asked for by the tablet"})
             store.save_job(j)
             self.wake_jobs.set()
 
@@ -475,7 +475,7 @@ class Daemon:
             t.upload_aac(j["docId"], i, dst, lambda done, total, i=i: self.set_job(j, "converting", (i + 0.9 + 0.1 * done / max(total, 1)) / n))
             os.remove(dst)
         self.set_job(j, "building", 1.0, "The tablet is building the EPUB…")
-        r = t.export_epub_apple(j["docId"])
+        r = t.export_epub_apple(j["docId"], j.get("narrator", ""))
         try:
             t.done_request(j["request"])
         except core.TabletError:

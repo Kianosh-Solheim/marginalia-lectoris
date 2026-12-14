@@ -10,6 +10,7 @@ import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
 import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
@@ -35,7 +36,29 @@ object AudiobookEpub {
 
     data class Result(val file: File, val sentences: Int, val placed: Int)
 
-    suspend fun export(ctx: Context, doc: DocumentEntity, apple: Boolean = false, progress: (String) -> Unit = {}): Result {
+    /** Thrown from the progress callback to stop an export; everything made so far is removed. */
+    class Cancelled : RuntimeException("The export was cancelled.")
+
+    /** Exports running in the background for the web view, by book: what they are doing, and a way to stop them. */
+    class Job(@Volatile var msg: String = "Starting…", @Volatile var done: Boolean = false, @Volatile var cancel: Boolean = false,
+              @Volatile var result: Result? = null, @Volatile var error: String? = null)
+    val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    /** Starts [export] in the background (one per book); its progress is in [jobs]. */
+    fun start(ctx: Context, doc: DocumentEntity, apple: Boolean, narrator: String): Job {
+        jobs[doc.id]?.takeIf { !it.done }?.let { return it }
+        val j = Job(); jobs[doc.id] = j
+        scope.launch {
+            try { j.result = export(ctx, doc, apple, narrator) { m -> if (j.cancel) throw Cancelled(); j.msg = m } }
+            catch (c: Cancelled) { j.error = "Cancelled." }
+            catch (t: Throwable) { j.error = t.message ?: t.javaClass.simpleName }
+            finally { j.done = true }
+        }
+        return j
+    }
+
+    suspend fun export(ctx: Context, doc: DocumentEntity, apple: Boolean = false, narrator: String = "", progress: (String) -> Unit = {}): Result {
         val src = File(doc.filePath)
         require(src.extension.equals("epub", true)) { "Only an EPUB book can get the audio built in (this one is ${src.extension.uppercase(Locale.ROOT)})." }
         val mapFile = AudiobookSync.map(ctx, doc) ?: throw IllegalArgumentException("Sync the audiobook with the text first.")
@@ -73,6 +96,7 @@ object AudiobookEpub {
 
             // For Apple Books: every file that is not MP3 or AAC, converted to AAC first (into a folder that is removed afterwards).
             val work = File(ctx.cacheDir, "apple-epub-${doc.id}").apply { deleteRecursively() }
+            try {
             val sources: List<File> = parts.mapIndexed { i, p ->
                 if (!apple || !AacTranscoder.needsConverting(p.file)) p.file
                 else ComputerExports.converted(ctx, doc.id, i, p.file)   // converted on the computer already
@@ -173,13 +197,21 @@ object AudiobookEpub {
                 smils.forEach { (_, id, d) -> meta.appendElement("meta").attr("property", "media:duration").attr("refines", "#$id").text(clock(d)) }
                 meta.appendElement("meta").attr("property", "media:duration").text(clock(smils.sumOf { it.third }))
                 meta.appendElement("meta").attr("property", "media:active-class").text("-epub-media-overlay-active")
+                if (narrator.isNotBlank()) {
+                    meta.select("meta[property=media:narrator]").remove()
+                    meta.appendElement("meta").attr("property", "media:narrator").text(narrator.trim())
+                }
             }
+            // Apple Books: keep the book's own fonts (its display options file, unless the book has one)
+            if (apple && zip.getEntry("META-INF/com.apple.ibooks.display-options.xml") == null)
+                changed["META-INF/com.apple.ibooks.display-options.xml"] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<display_options>\n<platform name=\"*\">\n<option name=\"specified-fonts\">true</option>\n</platform>\n</display_options>\n".toByteArray(Charsets.UTF_8)
             changed[opfPath] = opf.outerHtml().toByteArray(Charsets.UTF_8)
 
             // The new EPUB: mimetype first and stored, then everything else, then the audio (not compressed again).
             val out = File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) + (if (apple) " – with audio (Apple Books).epub" else " – with audio.epub"))
             val tmp = File(out.parentFile, ".${out.name}.part")
             progress("Writing the EPUB…")
+            try {
             ZipOutputStream(tmp.outputStream().buffered(1 shl 16)).use { zo ->
                 val mt = "application/epub+zip".toByteArray()
                 zo.putNextEntry(ZipEntry("mimetype").apply { method = ZipEntry.STORED; size = mt.size.toLong(); compressedSize = mt.size.toLong(); crc = CRC32().apply { update(mt) }.value })
@@ -200,11 +232,12 @@ object AudiobookEpub {
                     zo.putNextEntry(ZipEntry(full(audioNames[i]))); sources[i].inputStream().use { it.copyTo(zo, 1 shl 16) }; zo.closeEntry()
                 }
             }
-            work.deleteRecursively()
-            if (apple) ComputerExports.clearConverted(ctx, doc.id)
+            } catch (t: Throwable) { tmp.delete(); throw t }
             if (out.exists()) out.delete()
             check(tmp.renameTo(out)) { "Could not save the EPUB." }
+            if (apple) ComputerExports.clearConverted(ctx, doc.id)
             return Result(out, sents.length(), placed)
+            } finally { work.deleteRecursively() }
         }
     }
 

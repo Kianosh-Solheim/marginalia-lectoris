@@ -24,11 +24,11 @@ object ComputerExports {
     }
 
     /** Asks the computer for the book's Apple Books EPUB (once: a request already waiting for the book is kept). */
-    fun request(ctx: Context, doc: DocumentEntity): JSONObject = synchronized(lock) {
+    fun request(ctx: Context, doc: DocumentEntity, narrator: String = ""): JSONObject = synchronized(lock) {
         val a = list(ctx)
         for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.optLong("docId") == doc.id && it.optString("kind") == "apple-epub") return it }
         val o = JSONObject().put("id", UUID.randomUUID().toString().take(12)).put("kind", "apple-epub").put("docId", doc.id)
-            .put("uuid", doc.uuid).put("title", doc.title).put("at", System.currentTimeMillis())
+            .put("uuid", doc.uuid).put("title", doc.title).put("narrator", narrator).put("at", System.currentTimeMillis())
         a.put(o); save(ctx, a); o
     }
 
