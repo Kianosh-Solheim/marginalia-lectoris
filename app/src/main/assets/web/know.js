@@ -111,8 +111,9 @@ function knowInline(text, go) {
   return out;
 }
 /** Text shown the way Obsidian shows it (callouts, embeds, code), with its links made clickable. */
-function knowBody(text, go) {
-  return richBody(text, { inline: t => knowInline(t, go), lookup: name => embedLookup(name, null, vault && vault.idx), go });
+function knowBody(text, go, e) {
+  const self = e ? { name: e.name, folder: { person: 'Authors', concept: 'Concepts', note: 'Notes' }[e.kind] } : null;
+  return richBody(text, { inline: t => knowInline(t, go), lookup: name => embedLookup(name, null, vault && vault.idx), go, self });
 }
 
 /** The line of [text] that links to one of [names] (for the backlinks list). */
@@ -312,7 +313,7 @@ function writingBlock(e, go, placeholder) {
   const show = () => {
     clear(wrap);
     put(wrap, e.writing && e.writing.trim()
-      ? h('div', { class: 'nvtext', ondblclick: edit, title: 'Double-click to edit' }, knowBody(e.writing, go))
+      ? h('div', { class: 'nvtext', ondblclick: edit, title: 'Double-click to edit' }, knowBody(e.writing, go, e))
       : h('div', { class: 'muted nvtext', style: { cursor: 'text' }, onclick: edit }, placeholder),
       h('div', { class: 'nvacts', style: { margin: '8px 0 0' } }, h('button', { class: 'btn', onclick: () => edit() }, e.writing ? 'Edit' : 'Write'),
         typeof inkPad === 'function' && typeof MLTablet === 'undefined' ? h('button', { class: 'btn', title: 'Write with the pen: each line is read (Norwegian and English) and put in the text', onclick: () => edit(true) }, '✎ Write by hand') : null),
@@ -581,7 +582,23 @@ function knowIndexPage(kind, mid, right, go) {
       }
     });
   };
-  q.addEventListener('input', draw);
+  // The page is its base (Pages/People.base, Concepts.base, Notes.base): edit the views in Obsidian.
+  const pageName = { person: 'People', concept: 'Concepts', note: 'Notes' }[kind];
+  const matches = row => { const terms = norm(q.value).split(/\s+/).filter(Boolean); if (!terms.length) return true;
+    const e = knowData.find(row.name, kind); return terms.every(t => norm((e ? kNames(e).join(' ') + ' ' + kStr(e, 'field') + ' ' + kStr(e, 'nationality') : row.name)).includes(t)); };
+  const card = row => {
+    const e = knowData.find(row.name, 'person');
+    if (!e) return h('div', { class: 'kpcard' }, h('div', { class: 'kpname' }, row.name));
+    const n = knowData.works(e).length, p = knowData.passages(e).length;
+    return h('a', { class: 'kpcard', href: kHref(e), onclick: ev => { ev.preventDefault(); go(kHref(e)); } }, kAvatar(e, 56),
+      h('div', null, h('div', { class: 'kpname' }, e.name), h('div', { class: 'muted', style: { fontSize: '12px' } }, [kLife(e), n ? n + (n === 1 ? ' work' : ' works') : '', p ? p + (p === 1 ? ' passage' : ' passages') : ''].filter(Boolean).join(' · '))));
+  };
+  let pageText = null;
+  const drawFromBase = () => { clear(grid); grid.className = ''; put(grid, drawBase(pageText, { go, cards: kind === 'person' ? card : null, filter: matches, remember: pageName })); };
+  if (typeof drawBase === 'function') {
+    loadVaultIndex().then(ix => { if (ix.pages && ix.pages[pageName]) { pageText = ix.pages[pageName]; drawFromBase(); } }).catch(() => {});
+  }
+  q.addEventListener('input', () => pageText ? drawFromBase() : draw());
   put(mid, h('h1', { class: 'nvtitle' }, KIND_LIST[kind]),
     h('p', { class: 'muted' }, kind === 'person' ? 'One note per person, in the Authors folder beside Books and Articles. Every author in your library has one; add others (the subject of a biography) here or with “Add to…”.'
       : kind === 'concept' ? 'Ideas you follow across your reading. Each gathers the passages you add to it, like a literature review, below your own description.'
@@ -591,6 +608,7 @@ function knowIndexPage(kind, mid, right, go) {
     grid);
   draw();
   put(right, h('div', { class: 'label' }, 'Folder on the tablet'), h('div', { class: 'muted', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, knowData.folders[kind] || ''),
+    h('div', { class: 'label', style: { marginTop: '14px' } }, 'Page'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `Pages/${pageName}.base: change its views and filters in Obsidian, and this page follows.`),
     h('div', { class: 'nvacts' }, h('button', { class: 'btn', onclick: () => vaultGo('#/notes/graph') }, 'Open the graph')));
 }
 

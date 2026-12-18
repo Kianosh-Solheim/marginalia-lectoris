@@ -103,6 +103,8 @@ function richBody(text, o, depth = 0) {
       while (j < lines.length && !lines[j].trim().startsWith(fence[1])) body.push(lines[j++]);
       if (j < lines.length) {
         const lang = fence[2].toLowerCase();
+        // An Obsidian base: drawn as its table, cards or list (bases.js), over the app's notes in the vault.
+        if (lang === 'base' && typeof drawBase === 'function' && depth === 0) { block(h('div', { class: 'mdbasebox' }, drawBase(body.join('\n'), { go: o.go, thisMatch: o.self }))); i = j; continue; }
         block(h('div', { class: 'mdcode' + (lang === 'base' ? ' mdbase' : '') },
           lang ? h('div', { class: 'mdcodelang' }, lang === 'base' ? 'Obsidian base' : lang) : null,
           h('pre', null, h('code', null, body.join('\n')))));
@@ -158,7 +160,7 @@ function embedEl(raw, alias, o, depth) {
 
 /** Note text, shown the way Obsidian shows it, with its [[links]] made clickable. */
 function noteBody(text, from, idx, go) {
-  return richBody(text, { inline: t => noteInline(t, from, idx, go), lookup: name => embedLookup(name, from, idx), go });
+  return richBody(text, { inline: t => noteInline(t, from, idx, go), lookup: name => embedLookup(name, from, idx), go, self: from ? { note: from.id } : null });
 }
 
 /**
