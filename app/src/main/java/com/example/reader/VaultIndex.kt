@@ -20,7 +20,7 @@ object VaultIndex {
     /** Front-matter keys the app keeps for itself, left out of the properties. */
     private val HIDDEN = setOf(FolderSync.DOC_KEY, FolderSync.NOTE_KEY, Knowledge.ID_KEY)
 
-    /** Every row, and the Pages/*.base files (made with their defaults when missing). */
+    /** Every row, and the page files in Pages/ (made with their defaults when missing). */
     fun json(root: File, docs: List<DocumentEntity>): JSONObject {
         val rows = JSONArray()
         val seen = HashSet<String>()
@@ -52,7 +52,7 @@ object VaultIndex {
 
     // ------------------------------------------------------------------------ Pages/*.base
 
-    /** The page files: what each app page shows, editable in Obsidian (the app only reads them). */
+    /** The page files (Pages/<name>.base): what each app page shows, editable in Obsidian (the app only reads them). */
     val PAGES = linkedMapOf(
         "People" to """
 filters:
