@@ -601,9 +601,10 @@ async function abExportEpub(d) {
     const up = h('input', { type: 'checkbox' }); up.checked = true;
     const conv = h('input', { type: 'checkbox' }); conv.checked = true;
     const opts = () => ({ upgrade: info.needsUpgrade ? up.checked : true, convertAudio: info.unplayable.length ? conv.checked : true });
-    const choice = (cb, title, note) => h('label', { class: 'row', style: { gap: '8px', alignItems: 'flex-start', margin: '8px 0' } }, cb, h('span', null, h('b', null, title), h('br'), h('span', { class: 'muted' }, note)));
+    const choice = (cb, title, note) => h('label', { style: { display: 'flex', gap: '10px', alignItems: 'flex-start', margin: '10px 0', cursor: 'pointer' } }, cb, h('span', null, h('b', null, title), h('br'), h('span', { class: 'muted' }, note)));
     const pc = info.computer;
-    box.append(
+    // (box.append is the DOM's own: a null would show as the text "null", so the rows that don't apply are left out)
+    box.append(...[
       h('h2', null, 'Export the EPUB with the audio built in'),
       h('p', null, 'A copy of the EPUB with the audio files and the sync inside (EPUB 3 Media Overlays). Apple Books on iPhone, iPad and Mac, and other read-aloud apps, then read it aloud with each sentence highlighted. Your EPUB is not changed. The copy is as large as the book and the audio together.'),
       info.needsUpgrade ? choice(up, 'Upgrade to EPUB 3', `This book is EPUB ${info.epubVersion || '2'}. Apps only read aloud EPUB 3, so the copy gets an EPUB 3 table of contents (with the printed page list) and metadata. The old table of contents stays for older apps.`) : null,
@@ -625,6 +626,6 @@ async function abExportEpub(d) {
             download(`doc/${d.id}/files?rel=${encodeURIComponent(r.name)}&download=1`, 'Downloading…');
           } catch (e) { fail(e); }
         } }, pc && pc.canExport ? 'Build on the tablet' : 'Export'))
-    );
+    ].filter(Boolean));
   });
 }
