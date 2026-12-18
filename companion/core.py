@@ -242,8 +242,16 @@ class Tablet:
 
     def upload_audio(self, doc_id, path, progress=lambda done, total: None):
         """Sends one audio file to the book's audiobook on the tablet (streamed)."""
+        q = urllib.parse.urlencode({"name": os.path.basename(path)})
+        return self._upload(f"doc/{doc_id}/audiobook/file?{q}", path, progress)
+
+    def upload_file(self, doc_id, path, name, progress=lambda done, total: None):
+        """Puts a file in the book's folder on the tablet (streamed), e.g. a read-along EPUB built here."""
+        q = urllib.parse.urlencode({"op": "upload", "name": name})
+        return self._upload(f"doc/{doc_id}/files?{q}", path, progress)
+
+    def _upload(self, api_path, path, progress):
         size = os.path.getsize(path)
-        name = os.path.basename(path)
 
         class Reader:
             def __init__(self, f):
@@ -254,12 +262,11 @@ class Tablet:
                 self.done += len(b)
                 progress(self.done, size)
                 return b
-        q = urllib.parse.urlencode({"name": name})
         headers = {"X-Marginalia": "1", "Content-Type": "application/octet-stream", "Content-Length": str(size)}
         if self.key:
             headers["Authorization"] = "Bearer " + self.key
         with open(path, "rb") as f:
-            req = urllib.request.Request(f"{self.base}/api/doc/{doc_id}/audiobook/file?{q}", data=Reader(f), method="POST", headers=headers)
+            req = urllib.request.Request(f"{self.base}/api/{api_path}", data=Reader(f), method="POST", headers=headers)
             try:
                 with self.opener.open(req, timeout=1800) as r:
                     return json.loads(r.read().decode("utf-8") or "{}")
@@ -312,6 +319,50 @@ class Tablet:
             raise Unreachable(f"The copy from the tablet broke off ({getattr(e, 'reason', e)}).") from None
         os.replace(part, path)
         return True
+
+    def download(self, api_path, path, progress=lambda done, total: None, stop=None):
+        """Streams a file from the tablet to [path] (whole, through a .part file). Returns False when stopped."""
+        part = path + ".part"
+        headers = {"X-Marginalia": "1"}
+        if self.key:
+            headers["Authorization"] = "Bearer " + self.key
+        req = urllib.request.Request(f"{self.base}/api/{api_path}", headers=headers)
+        try:
+            with self.opener.open(req, timeout=60) as r, open(part, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0)
+                done = 0
+                while True:
+                    if stop is not None and stop.is_set():
+                        return False
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+                    done += len(b)
+                    progress(done, total)
+            if total and done < total:
+                raise Unreachable("The copy from the tablet broke off.")
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode("utf-8")).get("error") or str(e)
+            except Exception:
+                msg = str(e)
+            raise TabletError(msg, e.code) from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            raise Unreachable(f"The copy from the tablet broke off ({getattr(e, 'reason', e)}).") from None
+        os.replace(part, path)
+        return True
+
+    def requests(self):
+        """Work the tablet or the web view asked of this computer (a read-along EPUB to build), each handed out once."""
+        return self._req("GET", "companion/requests", timeout=8).get("requests", [])
+
+    def export_info(self, doc_id):
+        """Whether a read-along EPUB of the book needs an upgrade to EPUB 3, and which audio Apple Books can't play."""
+        return self._req("GET", f"doc/{doc_id}/audiobook/export-epub", timeout=30)
+
+    def sync_map(self, doc_id):
+        return self._req("GET", f"doc/{doc_id}/audiobook/sync", timeout=300)
 
     def login(self, pin):
         self._req("POST", "login", {"pin": pin}, timeout=20)

@@ -252,7 +252,9 @@ def run():
         sig = None
         d = next((x for x in library() if x["uuid"] == uuid), None)
         j = jobs_by_book().get(uuid) if uuid else None
-        sig = (uuid, repr(d), repr(j and {k: j.get(k) for k in ("state", "frac", "msg", "files")}), status().get("reachable"))
+        ex = store.export_for(uuid) if uuid else None
+        sig = (uuid, repr(d), repr(j and {k: j.get(k) for k in ("state", "frac", "msg", "files")}), status().get("reachable"),
+               repr(ex and {k: ex.get(k) for k in ("state", "frac", "msg")}))
         if sig == state.get("detail_sig"):
             return
         state["detail_sig"] = sig
@@ -308,6 +310,137 @@ def run():
                    command=lambda: add_files(d)).pack(anchor="w", pady=3)
         if j and j.get("state") == "done" and j.get("msg"):
             ttk.Label(detail, text=j["msg"], style="Muted.TLabel", wraplength=330).pack(anchor="w", pady=(10, 0))
+        render_export(d, ex)
+
+    def render_export(d, ex):
+        """The read-along EPUB (EPUB 3 Media Overlays, for Apple Books): build it here, and what became of it."""
+        if (d.get("fileType") or "").upper() != "EPUB" or not (d.get("map") or {}).get("exists"):
+            return
+        tk.Frame(detail, height=1, bg=RULE).pack(fill="x", pady=12)
+        busy = ex and ex.get("state") in ("queued", "waiting", "building", "send", "sending")
+        if ex and ex.get("state") != "done" or (ex and time.time() - ex.get("updated", 0) < 3600):
+            ttk.Label(detail, text="Read-along EPUB: " + store.EXPORT_STATES.get(ex["state"], ex["state"]), font=(base_font, 10, "bold"), wraplength=330, justify="left").pack(anchor="w")
+            if ex.get("state") in ("building", "sending"):
+                ttk.Progressbar(detail, style="Ink.Horizontal.TProgressbar", maximum=1000, value=int(ex.get("frac", 0) * 1000)).pack(fill="x", pady=6)
+            if ex.get("msg"):
+                ttk.Label(detail, text=ex["msg"], style="Muted.TLabel", wraplength=330, justify="left").pack(anchor="w")
+            bar = ttk.Frame(detail)
+            bar.pack(fill="x", pady=(8, 0))
+            if ex.get("state") == "ready":
+                ttk.Button(bar, text="Send back to the tablet", style="Fill.TButton", command=lambda: export_to_tablet(ex)).pack(anchor="w", pady=2)
+                ttk.Button(bar, text="Save in a folder…", command=lambda: export_to_folder(ex)).pack(anchor="w", pady=2)
+            if ex.get("state") in ("error", "ready", "waiting", "queued"):
+                ttk.Button(bar, text="Remove", command=lambda: (store.remove_export(ex), render(True))).pack(anchor="w", pady=2)
+        if not busy and not (ex and ex.get("state") == "ready"):
+            ttk.Button(detail, text="Export read-along EPUB…", command=lambda: export_dialog(d)).pack(anchor="w", pady=3)
+            ttk.Label(detail, text="The EPUB with the audio built in, read aloud with the text highlighted in Apple Books (iPhone, iPad, Mac) and other apps.",
+                      style="Muted.TLabel", wraplength=330, justify="left").pack(anchor="w")
+
+    def export_dialog(d):
+        """Offers, when they apply, to upgrade an EPUB 2 book to EPUB 3 and to convert audio Apple Books can't play."""
+        dlg = tk.Toplevel(root)
+        dlg.title("Export read-along EPUB")
+        dlg.configure(bg="white")
+        dlg.transient(root)
+        fr = ttk.Frame(dlg, padding=18)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text="Export the EPUB with the audio built in", font=(serif, 15, "bold")).pack(anchor="w", pady=(0, 8))
+        ttk.Label(fr, text="A copy of the book's EPUB with the audio and the sync inside (EPUB 3 Media Overlays), built on this computer. "
+                           "Apple Books on iPhone, iPad and Mac, and other read-aloud apps, then read it aloud with each sentence highlighted. "
+                           "When it is ready, you choose whether it goes back to the tablet or into a folder here.",
+                  style="Muted.TLabel", wraplength=460, justify="left").pack(anchor="w")
+        opts = ttk.Frame(fr)
+        opts.pack(fill="x", pady=10)
+        msg = ttk.Label(opts, text="Asking the tablet about the book…", style="Muted.TLabel", wraplength=460)
+        msg.pack(anchor="w")
+        up = tk.BooleanVar(value=True)
+        conv = tk.BooleanVar(value=True)
+        row = ttk.Frame(fr)
+        row.pack(fill="x")
+        go = ttk.Button(row, text="Build", style="Fill.TButton", state="disabled",
+                        command=lambda: (store.new_export(d, up.get(), conv.get()), daemon.tell("wake"), dlg.destroy(), render(True)))
+        go.pack(side="right")
+        ttk.Button(row, text="Cancel", command=dlg.destroy).pack(side="right", padx=8)
+
+        def show(info, err=None):
+            if not dlg.winfo_exists():
+                return
+            msg.destroy()
+            if err:
+                ttk.Label(opts, text=err, foreground="#b91c1c", wraplength=460, justify="left").pack(anchor="w")
+                return
+            if info.get("needsUpgrade"):
+                ttk.Checkbutton(opts, text=f"Upgrade to EPUB 3 (this book is EPUB {info.get('epubVersion') or '2'}; apps only read aloud EPUB 3)", variable=up).pack(anchor="w", pady=3)
+            if info.get("unplayable"):
+                ttk.Checkbutton(opts, text=f"Convert audio to M4A (Apple Books cannot play {', '.join(info['unplayable'])})", variable=conv).pack(anchor="w", pady=3)
+            if not info.get("needsUpgrade") and not info.get("unplayable"):
+                ttk.Label(opts, text="The book is EPUB 3 and its audio plays in Apple Books: nothing to convert.", style="Muted.TLabel").pack(anchor="w")
+            go.configure(state="normal")
+
+        def fetch():
+            t = core.Tablet(store.settings().get("address", core.DEFAULT_ADDRESS), store.settings().get("key"))
+            t.tries = 1
+            try:
+                info = t.export_info(d["id"])
+                root.after(0, lambda: show(info))
+            except Exception as e:
+                err = f"The tablet is needed to build the EPUB, and it does not answer ({e})." if isinstance(e, core.Unreachable) else str(e)
+                root.after(0, lambda: show(None, err))
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def export_to_tablet(ex):
+        ex.update(dest="tablet", state="send", msg="Sending to the tablet…")
+        store.save_export(ex)
+        daemon.tell("wake")
+        render(True)
+
+    def export_to_folder(ex):
+        s = store.settings()
+        folder = filedialog.askdirectory(parent=root, title="Save the read-along EPUB in", initialdir=s.get("exportDir") or os.path.expanduser("~"))
+        if not folder:
+            return
+        s["exportDir"] = folder
+        store.save_settings(s)
+        src = ex.get("file")
+        ex.update(state="sending", msg="Saving…", frac=0.0)
+        store.save_export(ex)
+        render(True)
+
+        def work():
+            import shutil
+            try:
+                target = os.path.join(folder, os.path.basename(src))
+                shutil.copyfile(src, target)
+                shutil.rmtree(os.path.join(store.DIR, "exports", ex["id"]), ignore_errors=True)
+                ex.update(state="done", frac=1.0, msg=f"Saved: {target}", file=None, dest="folder")
+            except Exception as e:
+                ex.update(state="ready", msg=f"Could not save it there ({e}). Try another folder.")
+            store.save_export(ex)
+            root.after(0, lambda: render(True))
+        threading.Thread(target=work, daemon=True).start()
+
+    def ask_exports():
+        """A read-along EPUB that has just become ready: ask where it goes (once per EPUB while the window is open)."""
+        asked = state.setdefault("asked_exports", set())
+        for ex in store.exports():
+            if ex.get("state") != "ready" or ex["id"] in asked:
+                continue
+            asked.add(ex["id"])
+            dlg = tk.Toplevel(root)
+            dlg.title("Read-along EPUB ready")
+            dlg.configure(bg="white")
+            dlg.transient(root)
+            fr = ttk.Frame(dlg, padding=18)
+            fr.pack(fill="both", expand=True)
+            ttk.Label(fr, text="The read-along EPUB is ready", font=(serif, 15, "bold")).pack(anchor="w")
+            ttk.Label(fr, text=ex.get("title") or "", wraplength=460).pack(anchor="w", pady=(4, 2))
+            ttk.Label(fr, text=(ex.get("msg") or "") + f" {(ex.get('size') or 0) // 1_000_000} MB. Where should it go?", style="Muted.TLabel", wraplength=460, justify="left").pack(anchor="w", pady=(0, 12))
+            row = ttk.Frame(fr)
+            row.pack(fill="x")
+            ttk.Button(row, text="Save in a folder…", style="Fill.TButton", command=lambda e=ex, w=dlg: (w.destroy(), export_to_folder(e))).pack(side="right")
+            ttk.Button(row, text="Send back to the tablet", command=lambda e=ex, w=dlg: (w.destroy(), export_to_tablet(e))).pack(side="right", padx=8)
+            ttk.Button(row, text="Later", command=dlg.destroy).pack(side="right")
+            break
 
     # ------------------------------------------------------------------ actions
 
@@ -650,6 +783,7 @@ def run():
                 root.after(300, lambda: root.attributes("-topmost", False))
                 root.focus_force()
             render()
+            ask_exports()
         except Exception:
             import traceback
             traceback.print_exc()

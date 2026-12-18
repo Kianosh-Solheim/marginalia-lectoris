@@ -126,6 +126,8 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 return HttpResponse.json(JSONObject().put("ok", true).toString())
             }
             s == listOf("companion", "status") && m == "GET" -> return HttpResponse.json(com.example.reader.CompanionStatus.json().toString())
+            // Work asked of the companion (a read-along EPUB to build), each handed out once.
+            s == listOf("companion", "requests") && m == "GET" -> return HttpResponse.json(JSONObject().put("requests", com.example.reader.CompanionRequests.take()).toString())
             // A paired phone's notes: its changes (already on this tablet's clock) in, this tablet's changes since its last sync out.
             s == listOf("sync", "notes") && m == "POST" -> {
                 val b = JSONObject(req.bodyText(32 * 1024 * 1024))
@@ -1474,9 +1476,26 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 HttpResponse.FileBody(f, "application/json")
             }
             rest == listOf("sync") && m == "POST" -> HttpResponse.json(withContext(Dispatchers.IO) { com.example.reader.AudiobookSync.saveMap(context, doc, JSONObject(req.bodyText(64 * 1024 * 1024))) }.toString())
+            // A read-along EPUB (EPUB 3 Media Overlays): what applies, build it here, or ask the computer to build it.
+            rest == listOf("export-epub") && m == "GET" -> HttpResponse.json(withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.info(context, doc) }.toString())
             rest == listOf("export-epub") && m == "POST" -> {
-                val r = withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.export(context, doc) }
-                HttpResponse.json(JSONObject().put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed).toString())
+                val b = req.bodyText().takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: JSONObject()
+                val opts = com.example.reader.AudiobookEpub.Options(upgradeToEpub3 = b.optBoolean("upgrade", true), convertAudio = b.optBoolean("convertAudio", true))
+                val r = withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.export(context, doc, opts) }
+                HttpResponse.json(JSONObject().put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed)
+                    .put("wholeParagraphs", r.wholeParagraphs).put("upgraded", r.upgraded).put("converted", r.converted).toString())
+            }
+            rest == listOf("export-epub", "computer") && m == "POST" -> {
+                require(com.example.reader.CompanionStatus.canExport()) { "Marginalia Companion is not on this Wi-Fi, or is too old to build EPUBs. Update it, or build the EPUB here." }
+                val b = req.bodyText().takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: JSONObject()
+                com.example.reader.CompanionRequests.exportEpub(doc, b.optBoolean("upgrade", true), b.optBoolean("convertAudio", true))
+                HttpResponse.json(JSONObject().put("ok", true).put("computer", com.example.reader.CompanionStatus.current()?.computer ?: "the computer").toString())
+            }
+            // The book's EPUB as it is, for the computer to build the read-along copy from.
+            rest == listOf("export-source") && m == "GET" -> {
+                val f = File(doc.filePath)
+                if (!f.isFile || !f.extension.equals("epub", true)) throw NoSuchElementException("The book has no EPUB.")
+                HttpResponse.FileBody(f, "application/epub+zip", f.name)
             }
             rest == listOf("sync-info") && m == "GET" -> HttpResponse.json(com.example.reader.AudiobookSync.info(context, doc).toString())
             rest == listOf("position") && (m == "PUT" || m == "POST") -> {

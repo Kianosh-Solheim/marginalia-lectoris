@@ -31,6 +31,11 @@ jobs:
         with: { node-version: '20' }
       - name: Same map as the web view
         run: python3 companion/tests/parity.py
+      - name: Read-along EPUB builder (checked with EPUBCheck)
+        run: |
+          curl -sSL -o /tmp/epubcheck.zip https://github.com/w3c/epubcheck/releases/download/v5.2.1/epubcheck-5.2.1.zip
+          unzip -q /tmp/epubcheck.zip -d /tmp
+          EPUBCHECK=/tmp/epubcheck-5.2.1/epubcheck.jar python3 companion/tests/epub_export_test.py
 
   build:
     needs: parity
@@ -74,7 +79,7 @@ jobs:
           python -m PyInstaller --noconfirm --onedir --windowed --name "Marginalia Companion" \
             --add-data "build_info.json:." \
             --hidden-import core --hidden-import daemon --hidden-import window --hidden-import store --hidden-import autostart \
-            --hidden-import nvidia --hidden-import tray_icon --hidden-import updater --hidden-import align \
+            --hidden-import nvidia --hidden-import tray_icon --hidden-import updater --hidden-import align --hidden-import epub_export \
             --collect-submodules pystray --collect-all faster_whisper --collect-all ctranslate2 --collect-all onnxruntime --collect-all av \
             --osx-bundle-identifier no.marginalia.companion --icon "$icon" \
             marginalia_companion.py

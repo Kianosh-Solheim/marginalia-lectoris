@@ -75,6 +75,7 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
     val st by AudiobookPlayer.state.collectAsState()
     var showFiles by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
     var noteAtMs by remember { mutableStateOf<Long?>(null) }
     val pagePhoto = rememberPagePhoto(document)
 
@@ -134,6 +135,7 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
                         DropdownMenuItem(text = { Text(when { st.sleepAtChapterEnd -> "Sleep: at the chapter end"; st.sleepAt > 0 -> "Sleep: in ${((st.sleepAt - System.currentTimeMillis()) / 60000 + 1)} min"; else -> "Sleep timer…" }) },
                             onClick = { menu = false; showSleep = true })
                         DropdownMenuItem(text = { Text("Chapters and files…") }, onClick = { menu = false; showFiles = true })
+                        if (document.filePath.endsWith(".epub", ignoreCase = true)) DropdownMenuItem(text = { Text("Export EPUB with audio…") }, onClick = { menu = false; showExport = true })
                         DropdownMenuItem(text = { Text("Start from a photo of the page") }, onClick = { menu = false; pagePhoto.takePhoto() })
                         DropdownMenuItem(text = { Text("Start from a photo already taken…") }, onClick = { menu = false; pagePhoto.choosePhoto() })
                         if (onUseTts != null) DropdownMenuItem(text = { Text("Read aloud with a voice instead") }, onClick = { menu = false; onUseTts() })
@@ -191,6 +193,8 @@ fun AudiobookBar(document: DocumentEntity, onClose: () -> Unit, onUseTts: (() ->
             }
         }
     }
+    if (showExport) ReadAlongExportDialog(document, onDismiss = { showExport = false })
+
     if (showSleep) Dialog(onDismissRequest = { showSleep = false }) {
         Column(Modifier.background(Color.White).border(1.dp, Color.Black).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Stop playing after…", fontWeight = FontWeight.Bold)

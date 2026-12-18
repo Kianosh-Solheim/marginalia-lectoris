@@ -3,13 +3,16 @@ The part that lives in the tray (Windows, Linux) or the menu bar (macOS) and doe
 
 - keeps a copy of the tablet's library and each book's text, refreshed whenever the tablet is on the Wi-Fi;
 - transcribes one audiobook at a time (from the tablet's audiobook, or from files on this computer);
-- matches the sentences and sends the map, plus the audio when the tablet doesn't have it yet.
+- matches the sentences and sends the map, plus the audio when the tablet doesn't have it yet;
+- builds read-along EPUBs (EPUB 3 Media Overlays, for Apple Books) asked for here, on the tablet or in the web view,
+  then asks in the window whether to send each back to the tablet or save it in a folder.
 
 The library window is a separate process (window.py); the two share the files in store.py and a tiny
 control channel on 127.0.0.1 (open the window, wake up, quit), which also keeps this to one copy.
 """
 import os
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -55,6 +58,7 @@ class Daemon:
         self.quit = threading.Event()
         self.wake_net = threading.Event()
         self.wake_jobs = threading.Event()
+        self.wake_exports = threading.Event()
         self.stop_job = threading.Event()
         self.paused = bool(store.read("paused.json", {}).get("paused"))
         prev = store.read("status.json", {}) or {}
@@ -111,7 +115,7 @@ class Daemon:
             t = self.tablet()
             if not t:
                 continue
-            body = {"computer": socket.gethostname(), "paused": self.paused, "jobs": [
+            body = {"computer": socket.gethostname(), "paused": self.paused, "canExport": True, "jobs": [
                 {"uuid": j.get("uuid"), "title": j.get("title"), "state": j.get("state"), "frac": round(j.get("frac", 0.0), 4),
                  "msg": j.get("msg", ""), "label": store.STATES.get(j.get("state"), j.get("state")), "model": j.get("model")} for j in js]}
             try:
@@ -607,6 +611,136 @@ class Daemon:
     def where(speech):
         return {"cuda": "on the graphics card", "mps": "on the Mac's graphics"}.get(speech.device, "on the processor")
 
+    # ------------------------------------------------------------------ read-along EPUBs
+
+    def request_loop(self):
+        """Every few seconds while the tablet is near: work asked of this computer there (a read-along EPUB to build)."""
+        while not self.quit.is_set():
+            time.sleep(8)
+            if not self.reachable:
+                continue
+            t = self.tablet()
+            if not t:
+                continue
+            try:
+                reqs = t.requests()
+            except core.TabletError:
+                time.sleep(300)  # a tablet app without this yet
+                continue
+            except Exception:
+                continue
+            known = {e.get("request") for e in store.exports()}
+            for r in reqs:
+                if r.get("kind") != "export-epub" or r.get("id") in known:
+                    continue
+                store.new_export({"uuid": r.get("uuid"), "id": r.get("docId"), "title": r.get("title", "")},
+                                 r.get("upgrade", True), r.get("convertAudio", True), r.get("id"))
+                self.wake_exports.set()
+
+    def export_loop(self):
+        while not self.quit.is_set():
+            e = next((x for x in store.exports() if x.get("state") in ("queued", "send", "building", "sending")
+                      or (x.get("state") == "waiting" and self.reachable)), None)
+            if not e:
+                self.wake_exports.wait(10)
+                self.wake_exports.clear()
+                continue
+            try:
+                if e.get("state") in ("send", "sending") or e.get("dest") == "tablet":
+                    self.send_export(e)
+                else:
+                    self.run_export(e)
+            except core.Unreachable:
+                self.reachable = False
+                self.set_export(e, "waiting", msg="Continues when the tablet is back on this Wi-Fi.")
+            except Exception as ex:
+                traceback.print_exc()
+                self.set_export(e, "error", msg=(str(ex) or ex.__class__.__name__) + " (Details: Settings → Open the log.)")
+
+    def set_export(self, e, state=None, frac=None, msg=None, **more):
+        if state is not None:
+            e["state"] = state
+        if frac is not None:
+            e["frac"] = frac
+        if msg is not None:
+            e["msg"] = msg
+        e.update(more)
+        store.save_export(e)
+
+    def run_export(self, e):
+        import epub_export
+        t = self.tablet(3)
+        if not t:
+            raise RuntimeError("Not paired with a tablet.")
+        work = os.path.join(store.DIR, "exports", e["id"])
+        os.makedirs(work, exist_ok=True)
+        self.set_export(e, "building", 0.0, "Fetching the book and the sync map from the tablet…")
+        ab = t.audiobook(e["docId"])
+        files = ab.get("files") or []
+        if not files:
+            raise RuntimeError("The book has no audiobook on the tablet.")
+        m = t.sync_map(e["docId"])
+        src = os.path.join(work, "book.epub")
+        t.download(f"doc/{e['docId']}/audiobook/export-source", src)
+        # The audio: files of the same sizes already on this computer (added here) are used as they are.
+        local = {}
+        for j in store.jobs():
+            if j.get("uuid") == e.get("uuid") and j.get("source") == "files":
+                for p in j.get("files", []):
+                    if os.path.isfile(p):
+                        local.setdefault(os.path.getsize(p), p)
+        total = sum(f.get("size", 0) for f in files) or 1
+        got, parts = 0, []
+        for i, f in enumerate(files):
+            ext = os.path.splitext(f.get("name", ""))[1].lower() or ".mp3"
+            p = local.get(f.get("size"))
+            if not p:
+                p = os.path.join(work, "audio-%02d%s" % (i + 1, ext))
+                if not (os.path.isfile(p) and os.path.getsize(p) == f.get("size")):
+                    def prog(done, size, base=got, i=i):
+                        if done % (8 << 20) < (1 << 20):
+                            self.set_export(e, frac=0.6 * (base + done) / total, msg=f"Copying the audio from the tablet, file {i + 1} of {len(files)}: {(base + done) // 1_000_000} of {total // 1_000_000} MB")
+                    t.download_audio(e["docId"], f.get("index", i), p, prog)
+            got += f.get("size", 0)
+            parts.append([p, int(f.get("startMs", 0)), int(f.get("durationMs", 0))])
+        if e.get("convertAudio", True):
+            todo = [k for k, p in enumerate(parts) if os.path.splitext(p[0])[1].lstrip(".").lower() not in epub_export.PLAYABLE_AUDIO]
+            for n, k in enumerate(todo):
+                out = os.path.join(work, "audio-%02d.m4a" % (k + 1))
+                epub_export.to_m4a(parts[k][0], out, lambda fr, n=n: self.set_export(
+                    e, frac=0.6 + 0.3 * (n + fr) / len(todo), msg=f"Converting the audio to M4A, file {n + 1} of {len(todo)}: {int(fr * 100)}%"))
+                if parts[k][0].startswith(work):
+                    os.remove(parts[k][0])
+                parts[k][0] = out
+        name = " ".join(re.sub(r'[\\/:*?"<>|]+', " ", e.get("title") or "Book").split())[:120] or "Book"
+        out = os.path.join(work, f"{name} – with audio.epub")
+        r = epub_export.build(src, m, [tuple(p) for p in parts], out, upgrade=e.get("upgrade", True),
+                              progress=lambda msg: self.set_export(e, frac=0.92, msg=msg))
+        for p in parts + [[src]]:
+            if p[0].startswith(work) and os.path.isfile(p[0]):
+                os.remove(p[0])
+        notes = [x for x in ("upgraded to EPUB 3" if r["upgraded"] else "",
+                             f"{r['placed']} of {r['sentences']} sentences marked") if x]
+        self.set_export(e, "ready", 1.0, "Ready: " + " · ".join(notes) + ".", file=out, size=os.path.getsize(out))
+        self.open_window()  # it asks where the EPUB goes
+
+    def send_export(self, e):
+        t = self.tablet(3)
+        f = e.get("file")
+        if not f or not os.path.isfile(f):
+            return self.set_export(e, "error", msg="The EPUB built here is gone. Build it again.")
+        if not self.reachable:
+            return self.set_export(e, "waiting", msg="Sent when the tablet is back on this Wi-Fi.", dest="tablet")
+        size = os.path.getsize(f)
+
+        def prog(done, total):
+            if done % (8 << 20) < (1 << 20):
+                self.set_export(e, "sending", done / max(1, size), f"Sending to the tablet: {done // 1_000_000} of {size // 1_000_000} MB")
+        r = t.upload_file(e["docId"], f, os.path.basename(f), prog)
+        import shutil
+        shutil.rmtree(os.path.join(store.DIR, "exports", e["id"]), ignore_errors=True)
+        self.set_export(e, "done", 1.0, f"Sent to the tablet: “{r.get('added') or os.path.basename(f)}” is in the book’s folder.", file=None, dest="tablet")
+
     # ------------------------------------------------------------------ the window, the tray, commands
 
     def open_window(self, *_):
@@ -662,6 +796,7 @@ class Daemon:
         self.stop_job.set()
         self.wake_net.set()
         self.wake_jobs.set()
+        self.wake_exports.set()
         if self.window and self.window.poll() is None:
             try:
                 self.window.terminate()
@@ -690,6 +825,7 @@ class Daemon:
                 elif cmd == "wake":
                     self.wake_net.set()
                     self.wake_jobs.set()
+                    self.wake_exports.set()
                 elif cmd == "gpu-download":
                     self.download_gpu()
                 elif cmd == "stop-job":
@@ -744,7 +880,7 @@ def run(open_window=True):
         store.save_settings(s)
     autostart.refresh()
     autostart.linux_menu_entry()
-    for target in (d.net_loop, d.job_loop, lambda: d.serve(srv)):
+    for target in (d.net_loop, d.job_loop, d.request_loop, d.export_loop, lambda: d.serve(srv)):
         threading.Thread(target=target, daemon=True).start()
     d.publish()
     if open_window:
