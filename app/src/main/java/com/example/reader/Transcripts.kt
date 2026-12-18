@@ -66,7 +66,7 @@ object Transcripts {
         if (tl.optString("kind") == "session") {
             val ref = CourseSessions.find(context, tl.optString("courseId"), tl.optString("sessionId"))
             val dir = ref?.let { CourseSessions.folder(context, it) }
-            info.transcript.writeText(CourseSessions.transcriptMarkdown(info, tl, segments, language, engine, dir))
+            info.transcript.writeText(CourseSessions.transcriptMarkdown(info, tl, segments, language, engine, dir, ref))
             if (ref != null && dir != null) CourseSessions.writeMoc(ref, dir, CourseSessions.docTitles(context, ref))
             Recordings.changes.value++
             return

@@ -113,6 +113,7 @@ object FolderSync {
         if (started) return
         synchronized(this) { if (started) return; started = true }
         app = context.applicationContext
+        CourseVault.init(app)
         BibStore.init(app)
         PdfSelections.init(app)
         SpokenComments.init(app)
@@ -123,11 +124,15 @@ object FolderSync {
             // App → files: any change to a book, its notes or its bibliographic record.
             launch {
                 combine(db.documentDao().getAllDocuments(), db.highlightDao().getAllHighlights(), BibStore.version, PdfSelections.version,
-                    combine(SpokenComments.version, links.version) { a, b -> a to b }) { d, h, _, _, _ -> d to h }
+                    combine(SpokenComments.version, links.version, CourseVault.version) { a, b, c -> Triple(a, b, c) }) { d, h, _, _, _ -> d to h }
                     .debounce(1200)
                     .collect { (docs, hls) -> runCatching { lock.withLock { syncAll(docs, hls, onlyChangedFiles = false) } }.onFailure { Log.w(TAG, "Sync failed", it) } }
             }
-            // Files → app: look at the folders now and then.
+            // Courses → their notes in the vault (course notes, lecture folders and overviews), when courses.json is saved.
+            launch {
+                CourseVault.version.debounce(1500).collect { runCatching { CourseVault.syncAll(app) }.onFailure { Log.w(TAG, "Course notes failed", it) } }
+            }
+                        // Files → app: look at the folders now and then.
             launch {
                 delay(4000)
                 while (true) { scanNow(); delay(60_000) }
@@ -222,7 +227,7 @@ object FolderSync {
             .append(h.printedPageLabel).append(h.chapterTitle).append(h.paragraphCitation).append(h.epubCfi)
             .append(PdfSelections.get(h, d).orEmpty()).append(SpokenComments.forHighlight(h.id).hashCode())
             .append(KnowledgeLinks.signature(h.uuid, h.id)).append(';') }
-        sb.append("links2|")
+        sb.append("links2|").append(CourseVault.signature(app, d.id)).append('|')
         sb.append(s.defaultTags).append(s.mocTitleFormat).append(s.wikiLinkStyle).append(s.customFrontmatterYaml).append(Citations.defaultStyle().name)
         return sha(sb.toString())
     }
@@ -468,7 +473,8 @@ object FolderSync {
     /** The fields of an overview note that can be edited by hand. Keys: book-title, authors, tags, abstract, category, type, bib:FIELD. */
     internal object OverviewFields {
         fun isDefaultTag(t: String, s: SettingsEntity): Boolean =
-            t.equals("Overview", true) || s.defaultTags.split(',').map { it.trim() }.any { it.equals(t, true) } || (s.defaultTags.isBlank() && t.equals("Literature", true))
+            t.equals("Overview", true) || s.defaultTags.split(',').map { it.trim() }.any { it.equals(t, true) } || (s.defaultTags.isBlank() && t.equals("Literature", true)) ||
+                t.lowercase(Locale.ROOT) in CourseVault.allTags()
 
         fun parse(text: String, s: SettingsEntity): Map<String, String> {
             val (fm, body) = FrontMatter.parse(text)

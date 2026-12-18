@@ -33,6 +33,7 @@ import com.example.data.local.HighlightEntity
 import com.example.reader.ActiveCourse
 import com.example.reader.Courses
 import com.example.reader.courseTag
+import com.example.reader.isCourseTag
 import com.example.reader.pdfPageOfPrinted
 import com.example.reader.readingRange
 import kotlinx.coroutines.Dispatchers
@@ -192,7 +193,7 @@ private fun CourseDetail(row: CourseRow, docs: Map<Long, DocumentEntity>, notes:
     val sessions = remember(c) { c.optJSONArray("sessions").objects().sortedWith(compareBy({ it.optString("date").ifBlank { weekKey(it) } }, { it.optString("time") })) }
     val nextIndex = sessions.indexOfFirst { it.optString("date").isNotBlank() && it.optString("date") >= today }
     val tag = courseTag(c)
-    val tagged = remember(notes, tag) { notes.count { n -> n.tags.split(',').any { it.trim().removePrefix("#").equals(tag, true) } } }
+    val tagged = remember(notes, tag) { notes.count { n -> n.tags.split(',').any { isCourseTag(it, c) } } }
     val reads = sessions.flatMap { it.optJSONArray("readings").objects() }
     val listState = rememberLazyListState()
     LaunchedEffect(c.optString("id")) { if (nextIndex > 0) listState.scrollToItem(nextIndex + 2) }

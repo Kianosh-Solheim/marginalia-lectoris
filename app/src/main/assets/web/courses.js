@@ -191,7 +191,7 @@ async function showCourse(id) {
     h('button', { class: 'btn quiet', onclick: () => confirmBox('Delete the course?', `“${c.title || c.code}” with its outline. The books and notes stay in the library.`, 'Delete', () => { s.courses = s.courses.filter(x => x !== c); coursesSave().then(() => { location.hash = `#/courses/${p.id}/${s.id}`; }); }) }, 'Delete')));
   if (c.description) main.append(h('p', { class: 'crsdesc' }, c.description));
   const all = (c.sessions || []).flatMap(x => x.readings || []), done = all.filter(r => r.status === 'done').length, started = all.filter(r => r.status === 'started').length;
-  const tagged = notes.filter(n => splitTags(n.tags || '').some(t => t.toLowerCase() === courseTag(c).toLowerCase())).length;
+  const tagged = notes.filter(n => splitTags(n.tags || '').some(t => isCourseTag(t, c))).length;
   if (all.length || tagged) main.append(h('div', { class: 'crsprogress' },
     all.length ? h('div', { class: 'crsbar', title: `${done} done, ${started} started, ${all.length - done - started} unread` }, h('span', { class: 'd', style: { width: (100 * done / all.length) + '%' } }), h('span', { class: 's', style: { width: (100 * started / all.length) + '%' } })) : null,
     h('span', { class: 'muted' }, [all.length ? `${done} of ${all.length} readings done${started ? ', ' + started + ' started' : ''}` : '', tagged ? `${tagged} note${tagged === 1 ? '' : 's'} tagged #${courseTag(c)}` : ''].filter(Boolean).join(' · '))));
@@ -327,7 +327,7 @@ function readingRow(r, d, c, onEdit, onRemove, save, notes) {
   const where = [r.chapter, r.pages ? 'pp. ' + r.pages : ''].filter(Boolean).join(' · ');
   const page = +r.startPage || +(String(r.pages || '').match(/\d+/) || [])[0] || 0;
   const href = d ? `#/read/${d.id}?${page ? `pp=${page}&page=${page}&pos=${page}&` : ''}course=${encodeURIComponent(c.id)}&reading=${encodeURIComponent(r.id)}` : null;
-  const mine = notes ? readingNotes(r, notes, courseTag(c)) : [];
+  const mine = notes ? readingNotes(r, notes, c) : [];
   const noteList = mine.length ? h('details', { class: 'crsrnotes' }, h('summary', null, `${mine.length} note${mine.length === 1 ? '' : 's'}`),
     ...mine.map(n => h('a', { class: 'crsrnote', href: `#/read/${n.documentId}?page=${n.pageNumber}&pos=${n.pageNumber}&hl=${n.id}` }, h('b', null, n.title || 'Note'), ' ', h('span', { class: 'muted' }, (n.printedPageLabel ? 'p. ' + n.printedPageLabel + ' · ' : '') + String(n.highlightedText || '').slice(0, 120))))) : null;
   return h('div', { class: 'crsreadwrap' }, h('div', { class: 'crsread' + (r.required === 'optional' ? ' optional' : '') },
@@ -379,8 +379,14 @@ function readingDialog(x, r, docs, save) {
 
 // ------------------------------------------------------------------ reading from a course
 
-/** The tag a course gives its notes (its code, or its title, without spaces). */
-const courseTag = c => String(c.code || c.title || 'course').trim().replace(/\s+/g, '-').replace(/[#,]/g, '');
+/** The tag a course gives its notes, as in the vault: letters and number joined with an underscore (SAMPOL307 → SAMPOL_307). */
+const courseTag = c => {
+  const raw = String(c.code || c.title || 'course').trim(), m = raw.match(/^([A-Za-zÆØÅæøåÄÖÜäöü]+)[\s_-]*(\d.*)$/);
+  return (m ? m[1] + '_' + m[2] : raw).trim().replace(/\s+/g, '_').replace(/[#,]/g, '');
+};
+/** The tag courses gave notes before (SAMPOL307): still counts as the course's. */
+const oldCourseTag = c => String(c.code || c.title || 'course').trim().replace(/\s+/g, '-').replace(/[#,]/g, '');
+const isCourseTag = (t, c) => { const x = String(t || '').replace(/^#/, '').toLowerCase(); return x === courseTag(c).toLowerCase() || x === oldCourseTag(c).toLowerCase(); };
 /** Notes saved while reading for a course get its tag. */
 function courseTags(ctx, extra) {
   if (!ctx || !ctx.course) return extra;
@@ -433,11 +439,11 @@ async function courseReaderContext(ctx, d, courseId, readingId) {
 }
 
 /** The notes that belong to a reading: made in its book within its pages, or tagged with the course. */
-function readingNotes(r, notes, tag) {
+function readingNotes(r, notes, c) {
   if (!r.docId) return [];
   const range = readingRange(r);
   return notes.filter(n => n.documentId === r.docId && (
-    splitTags(n.tags || '').some(t => t.toLowerCase() === tag.toLowerCase()) ||
+    splitTags(n.tags || '').some(t => isCourseTag(t, c)) ||
     (range && (() => { const pr = parseInt(String(n.printedPageLabel || '').split(/[–-]/)[0], 10); const pg = isNaN(pr) ? n.pageNumber : pr; return pg >= range[0] && pg <= range[1]; })())));
 }
 

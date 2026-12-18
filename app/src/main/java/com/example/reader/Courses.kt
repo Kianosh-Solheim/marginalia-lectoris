@@ -30,6 +30,8 @@ object Courses {
         val tmp = File(f.parentFile, f.name + ".tmp"); tmp.writeText(data.toString()); tmp.renameTo(f)
         // Keep modification times distinct, so the next version check sees this save.
         if (f.lastModified() <= now) f.setLastModified(now + 1)
+        // The course and lecture notes, and the overviews of the books read for them, follow (CourseVault).
+        CourseVault.version.value++
         JSONObject().put("ok", true).put("version", f.lastModified())
     }
 
@@ -257,9 +259,14 @@ object ActiveCourse {
     }
 }
 
-/** The tag a course gives notes (the same rule as the web view): its code, spaces as hyphens. */
-fun courseTag(c: JSONObject): String = (c.optString("code").trim().ifBlank { c.optString("title").trim() }.ifBlank { "course" })
+/** The tag a course gives notes (the same rule as the web view and the vault): letters and number joined with an underscore, SAMPOL_307. */
+fun courseTag(c: JSONObject): String = CourseVault.vaultTag(c)
+
+/** The tag courses gave notes before (SAMPOL307, spaces as hyphens): still counts as the course's. */
+fun oldCourseTag(c: JSONObject): String = (c.optString("code").trim().ifBlank { c.optString("title").trim() }.ifBlank { "course" })
     .replace(Regex("\\s+"), "-").replace(Regex("[#,]"), "")
+
+fun isCourseTag(t: String, c: JSONObject): Boolean { val x = t.trim().removePrefix("#"); return x.equals(courseTag(c), true) || x.equals(oldCourseTag(c), true) }
 
 /** "45–78" → 45 to 78. */
 fun readingRange(pages: String): Pair<Int, Int>? = Regex("(\\d+)\\s*(?:[–-]\\s*(\\d+))?").find(pages)?.let { m ->

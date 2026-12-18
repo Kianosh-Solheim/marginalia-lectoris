@@ -12,9 +12,9 @@ import java.io.File
  * A course session's own page: the lecture slides, a note for each slide, pen marks, recordings and their
  * transcripts. The files are what counts, so they reach the Obsidian vault and other devices by Syncthing:
  *
- *   <library>/Courses/<course code>/<date> <kind> – <topic>/
+ *   <library>/Courses/<course code>/Lectures/<n>. <topic>/    (Seminars/, Workshops/… by kind; see CourseVault)
  *     .session.json                           which session this folder belongs to (found again after renaming)
- *     "<code> <date> – <topic>.md"            the session note (MOC): details, readings, links to every slide note and recording
+ *     "<n>. <topic>.md"                       the lecture's overview: details, reading bases, links to every slide note and recording
  *     "<code> <date> – Slide 03.md"           one note per slide (front matter + your text; edit it in Obsidian too)
  *     .ink.json                               pen strokes per slide
  *     Recordings/                             audio, timeline (with slide changes) and transcript, as for books
@@ -47,7 +47,7 @@ object CourseSessions {
         return out
     }
 
-    private suspend fun coursesRoot(context: Context): File {
+    internal suspend fun coursesRoot(context: Context): File {
         val s = AppDatabase.getInstance(context).settingsDao().getSettingsSnapshot() ?: SettingsEntity()
         return File(StorageManager.getRootDirectory(context, s.customStoragePath, s.storageLocationType), "Courses").apply { mkdirs() }
     }
@@ -56,7 +56,20 @@ object CourseSessions {
     suspend fun folder(context: Context, ref: Ref): File {
         val root = coursesRoot(context)
         synchronized(lock) {
-            existingIn(root, ref)?.let { return it }
+            val want = CourseVault.lectureDir(root, ref)
+            existingIn(root, ref)?.let { have ->
+                // An older folder (the layout before lectures had folders of their own, or the topic or number changed): moved into place.
+                if (want != null && have.canonicalPath != want.canonicalPath && !want.exists()) {
+                    want.parentFile?.mkdirs()
+                    if (have.renameTo(want)) return want
+                }
+                return have
+            }
+            if (want != null) {
+                want.mkdirs()
+                File(want, ".session.json").writeText(JSONObject().put("course", ref.courseId).put("session", ref.sessionId).put("made", System.currentTimeMillis()).toString())
+                return want
+            }
             val courseDir = File(root, MarkdownExporter.sanitizeFilename(ref.code).take(60))
             val name = MarkdownExporter.sanitizeFilename(listOf(ref.day, ref.session.optString("kind").ifBlank { "Lecture" }).filter { it.isNotBlank() }.joinToString(" ") + " – " + ref.topic).take(100)
             var dir = File(courseDir, name)
@@ -72,13 +85,23 @@ object CourseSessions {
     suspend fun existing(context: Context, ref: Ref): File? = existingIn(coursesRoot(context), ref)
 
     private fun existingIn(root: File, ref: Ref): File? {
-        (root.listFiles() ?: emptyArray()).filter { it.isDirectory }.forEach { course ->
-            (course.listFiles() ?: emptyArray()).filter { it.isDirectory }.forEach { dir ->
-                val m = File(dir, ".session.json")
-                if (m.isFile && runCatching { JSONObject(m.readText()).optString("session") }.getOrNull() == ref.sessionId) return dir
+        fun mine(dir: File): Boolean { val m = File(dir, ".session.json"); return m.isFile && runCatching { JSONObject(m.readText()).optString("session") }.getOrNull() == ref.sessionId }
+        val dirs = { f: File -> (f.listFiles() ?: emptyArray()).filter { it.isDirectory } }
+        dirs(root).forEach { course ->
+            dirs(course).forEach { dir ->
+                if (mine(dir)) return dir
+                // Courses/<code>/Lectures/<n>. <topic>
+                if (!File(dir, ".session.json").isFile) dirs(dir).forEach { inner -> if (mine(inner)) return inner }
             }
         }
         return null
+    }
+
+    /** The library folder (the one that holds Courses/, Authors/…) a session folder is in. */
+    private fun libraryRootOf(dir: File): File? {
+        var f: File? = dir
+        while (f != null && f.name != "Courses") f = f.parentFile
+        return f?.parentFile
     }
 
     fun recordingsDir(dir: File) = File(dir, "Recordings").apply { mkdirs() }
@@ -124,8 +147,8 @@ object CourseSessions {
             sb.append("marginalia-session: ").append(ref.sessionId).append('\n')
             sb.append("course: \"").append(esc(ref.code)).append("\"\n")
             if (ref.session.optString("date").isNotBlank()) sb.append("date: ").append(ref.session.optString("date")).append('\n')
-            sb.append("From Session: \"[[").append(mocName(ref)).append("]]\"\n")
-            sb.append("tags:\n  - Lecture-note\n  - ").append(courseTag(ref.course)).append('\n')
+            sb.append("Lecture: \"").append(CourseVault.lectureLink(ref) ?: "[[${mocName(ref)}]]").append("\"\n")
+            sb.append("tags:\n  - Lecture-note\n  - ").append(CourseVault.vaultTag(ref.course)).append('\n')
             sb.append("---\n\n").append(text.trim()).append('\n')
             f.writeText(sb.toString())
         }
@@ -147,32 +170,49 @@ object CourseSessions {
 
     // ------------------------------------------------------------------------ the session note (MOC)
 
-    private fun mocName(ref: Ref) = MarkdownExporter.sanitizeFilename("${ref.base} – ${ref.topic}").take(120)
+    private fun mocName(ref: Ref) = CourseVault.lectureName(ref) ?: MarkdownExporter.sanitizeFilename("${ref.base} – ${ref.topic}").take(120)
 
     /** Writes the session note again: details, readings, slide notes and recordings. Renames it if the topic changed. */
     fun writeMoc(ref: Ref, dir: File, docTitles: Map<Long, String> = emptyMap()) {
         synchronized(lock) {
             val target = File(dir, mocName(ref) + ".md")
             // An older session note of this session under another name (the topic or date changed): replaced.
-            markdownFiles(dir).forEach { f -> if (f != target && runCatching { split(f.readText()).first["marginalia-moc"] }.getOrNull() == ref.sessionId) f.delete() }
+            // Renamed (not deleted) when there is none yet, so a "# My Notes" section you added comes along.
+            markdownFiles(dir).forEach { f -> if (f != target && runCatching { split(f.readText()).first["marginalia-moc"] }.getOrNull() == ref.sessionId) { if (!target.exists()) f.renameTo(target) else f.delete() } }
+            // A note of yours with the same name (not written by the app): left alone.
+            if (target.isFile && runCatching { split(target.readText()).first["marginalia-moc"] }.getOrNull() == null) return
             val x = ref.session
+            val root = libraryRootOf(dir)
+            val kindWord = x.optString("kind").trim().ifBlank { "Lecture" }.replaceFirstChar { it.uppercase() }
             val sb = StringBuilder("---\n")
-            sb.append("title: \"").append(esc(ref.topic)).append("\"\n")
+            sb.append("tags:\n  - ").append(Knowledge.yaml(CourseVault.vaultTag(ref.course))).append("\n  - ").append(Knowledge.yaml(kindWord)).append('\n')
+            sb.append("type: lecture\n")
+            CourseVault.number(ref.course, x).takeIf { it > 0 }?.let { sb.append("Number: ").append(it).append('\n') }
+            CourseVault.dateTime(x).takeIf { it.isNotBlank() }?.let { sb.append("Date & Time: ").append(it).append('\n') }
+            val lecturers = if (root != null) CourseVault.lecturerLinks(root, CourseVault.splitNames(x.optString("lecturer"))) else emptyList()
+            if (lecturers.isEmpty()) sb.append("Lecturer(s): []\n") else { sb.append("Lecturer(s):\n"); lecturers.forEach { sb.append("  - \"").append(it).append("\"\n") } }
+            sb.append("Course: \"").append(CourseVault.courseLink(ref.course)).append("\"\n")
+            listOf("time" to "Time", "room" to "Room").forEach { (k, label) -> if (x.optString(k).isNotBlank()) sb.append(label).append(": ").append(Knowledge.yaml(x.optString(k).trim())).append('\n') }
+            val recs = File(dir, "Recordings").takeIf { it.isDirectory }?.let { Recordings.listIn(it) }.orEmpty().sortedBy { it.startedAt }
+            val transcripts = recs.filter { it.transcribed }
+            if (transcripts.isNotEmpty()) { sb.append("Transcript:\n"); transcripts.forEach { sb.append("  - \"[[").append(it.transcript.nameWithoutExtension).append("|Transcript]]\"\n") } }
             sb.append("marginalia-moc: ").append(ref.sessionId).append('\n')
-            sb.append("course: \"").append(esc(listOf(ref.course.optString("code"), ref.course.optString("title")).filter { it.isNotBlank() }.joinToString(" – "))).append("\"\n")
-            if (x.optString("date").isNotBlank()) sb.append("date: ").append(x.optString("date")).append('\n')
-            listOf("time", "room", "kind", "lecturer").forEach { k -> if (x.optString(k).isNotBlank()) sb.append(k).append(": \"").append(esc(x.optString(k))).append("\"\n") }
-            sb.append("tags:\n  - Lecture\n  - ").append(courseTag(ref.course)).append('\n')
             sb.append("---\n\n# ").append(ref.topic).append("\n\n")
             if (x.optString("note").isNotBlank()) sb.append(x.optString("note").trim()).append("\n\n")
+            // The readings, as Obsidian bases over the books' and articles' overview notes (see CourseVault).
+            sb.append("## Essential reading\n\n```base\nfilters:\n  and:\n    - 'list(note[\"Essential for\"]).contains(this)'\n")
+            sb.append("views:\n  - type: table\n    name: Essential reading\n    order:\n      - file.name\n      - PDF\n      - Author(s)\n      - year\n```\n\n")
+            sb.append("## Further reading\n\n```base\nfilters:\n  and:\n    - 'list(note[\"Relevant Lecture(s)\"]).contains(this)'\n    - '!list(note[\"Essential for\"]).contains(this)'\n")
+            sb.append("views:\n  - type: table\n    name: Further reading\n    order:\n      - file.name\n      - PDF\n      - Author(s)\n      - year\n```\n\n")
             val reads = x.optJSONArray("readings")
-            if (reads != null && reads.length() > 0) {
-                sb.append("## Readings\n\n")
-                for (i in 0 until reads.length()) {
-                    val r = reads.optJSONObject(i) ?: continue
-                    val title = r.optLong("docId", 0L).takeIf { it > 0 }?.let { docTitles[it] } ?: r.optString("text").ifBlank { "(a reading)" }
+            val outside = (0 until (reads?.length() ?: 0)).mapNotNull { reads?.optJSONObject(it) }.filter { r -> r.optLong("docId", 0L).let { it <= 0 || docTitles[it] == null } }
+            if (outside.isNotEmpty()) {
+                sb.append("## Readings not in the library\n\n")
+                outside.forEach { r ->
+                    val title = r.optString("text").ifBlank { r.optString("title") }.ifBlank { "(a reading)" }
                     val where = listOf(r.optString("chapter"), r.optString("pages").takeIf { it.isNotBlank() }?.let { "pp. $it" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
-                    sb.append("- ").append(title).append(if (where.isNotBlank()) " — $where" else "").append(if (r.optString("required") == "optional") " (optional)" else "").append('\n')
+                    val opt = r.opt("required").let { it == false || it?.toString() == "optional" }
+                    sb.append("- ").append(title).append(if (where.isNotBlank()) " — $where" else "").append(if (opt) " (further reading)" else " (essential)").append('\n')
                 }
                 sb.append('\n')
             }
@@ -185,17 +225,25 @@ object CourseSessions {
                 }
                 sb.append('\n')
             }
-            val recs = Recordings.listIn(recordingsDir(dir))
             if (recs.isNotEmpty()) {
                 sb.append("## Recordings\n\n")
-                recs.sortedBy { it.startedAt }.forEach { r ->
+                recs.forEach { r ->
                     sb.append("- ![[").append(r.audio.name).append("]]").append(" (").append(SpokenComments.clock(r.durationMs)).append(")")
                     if (r.transcribed) sb.append(" · [[").append(r.transcript.nameWithoutExtension).append("|Transcript]]")
                     sb.append('\n')
                 }
                 sb.append('\n')
             }
-            target.writeText(sb.toString())
+            FolderSync.writeKeepingUserSection(target, sb.toString())
+            // Slide notes point at the overview under its current name.
+            val link = CourseVault.lectureLink(ref)
+            if (link != null) slides.values.forEach { (f, _) ->
+                runCatching {
+                    val t = f.readText()
+                    val fixed = t.replace(Regex("(?m)^(?:From Session|Lecture): .*$"), Regex.escapeReplacement("Lecture: \"$link\""))
+                    if (fixed != t) f.writeText(fixed)
+                }
+            }
         }
     }
 
@@ -216,7 +264,7 @@ object CourseSessions {
     // ------------------------------------------------------------------------ the transcript, slide by slide
 
     /** The transcript as Markdown: speech under the slide that was showing when it was said. */
-    fun transcriptMarkdown(info: Recordings.Info, tl: JSONObject, segs: List<Transcripts.Segment>, language: String, engine: String, dir: File?): String {
+    fun transcriptMarkdown(info: Recordings.Info, tl: JSONObject, segs: List<Transcripts.Segment>, language: String, engine: String, dir: File?, ref: Ref? = null): String {
         val clock = SpokenComments::clock
         val evs = tl.optJSONArray("events")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
             .filter { it.optString("type") == "slide" || it.optString("type") == "start" }.sortedBy { it.optLong("t") }
@@ -231,7 +279,8 @@ object CourseSessions {
         sb.append("duration: \"").append(clock(tl.optLong("durationMs", info.durationMs))).append("\"\n")
         sb.append("language: ").append(language).append('\n')
         sb.append("transcribed-with: ").append(engine).append('\n')
-        sb.append("tags:\n  - Recording\n  - Lecture\n---\n\n")
+        ref?.let { CourseVault.lectureLink(it) }?.let { sb.append("Lecture: \"").append(it).append("\"\n") }
+        sb.append("tags:\n  - Recording\n  - Lecture\n  - Transcript\n---\n\n")
         sb.append("![[").append(info.audio.name).append("]]\n")
         // Sections start at each slide change; consecutive changes with no speech between them are skipped.
         val bounds = evs.ifEmpty { listOf(JSONObject().put("t", 0).put("type", "start")) }
