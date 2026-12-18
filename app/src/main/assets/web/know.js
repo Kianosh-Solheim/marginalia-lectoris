@@ -62,7 +62,7 @@ function indexKnow(r) {
   K.authorsOf = d => (K.authors[d.id] || []).map(a => K.find(a, 'person') || { name: a, missing: true });
   /** Highlights and entries that link to [e] with [[…]] in their text. */
   K.mentions = e => {
-    const keys = new Set(kNames(e).map(kkey)), has = t => [...String(t || '').matchAll(NOTE_LINK)].some(m => keys.has(kkey(m[1])));
+    const keys = new Set(kNames(e).map(kkey)), has = t => [...String(t || '').matchAll(NOTE_LINK)].some(m => keys.has(kkey(linkTarget(m[1]))));
     return { notes: (notesCache ? notesCache.list : []).filter(n => has(n.userNotes)), entries: entries.filter(x => x !== e && has(x.writing)) };
   };
   return K;
@@ -96,18 +96,58 @@ function kLife(e) {
 }
 function sortName(e) { return kkey((e.fields && e.fields['last-name']) || e.name.split(/\s+/).pop()) + ' ' + kkey(e.name); }
 
-/** Text with [[links]] to notes, people, concepts and freehand notes made clickable. */
-function knowBody(text, go) {
+/** One run of text with [[links]] to notes, people, concepts and freehand notes made clickable. */
+function knowInline(text, go) {
   const out = []; let last = 0; const s = String(text || '');
   for (const m of s.matchAll(NOTE_LINK)) {
     if (m.index > last) out.push(s.slice(last, m.index));
-    const shown = m[2] || m[1], e = knowData && knowData.find(m[1]), n = !e && vault && vault.idx ? vault.idx.resolve(m[1], null) : null;
+    const name = linkTarget(m[1]) || m[1];
+    const shown = m[2] || m[1], e = knowData && knowData.find(name), n = !e && vault && vault.idx ? vault.idx.resolve(name, null) : null;
     out.push(e ? kLinkEl(e, go, shown) : n ? h('a', { class: 'nlink', href: `#/notes/n/${n.id}`, onclick: ev => { ev.preventDefault(); go(`#/notes/n/${n.id}`); } }, shown)
       : h('span', { class: 'nlink missing', title: 'Nothing has this title (yet)' }, shown));
     last = m.index + m[0].length;
   }
   if (last < s.length) out.push(s.slice(last));
   return out;
+}
+/** Text shown the way Obsidian shows it (callouts, embeds, code), with its links made clickable. */
+function knowBody(text, go) {
+  return richBody(text, { inline: t => knowInline(t, go), lookup: name => embedLookup(name, null, vault && vault.idx), go });
+}
+
+/** The line of [text] that links to one of [names] (for the backlinks list). */
+function linkingLine(text, names) {
+  const keys = new Set(names.map(kkey));
+  const line = String(text || '').split('\n').find(l => [...l.matchAll(NOTE_LINK)].some(m => keys.has(kkey(linkTarget(m[1])))));
+  return line ? line.replace(/^\s*(?:[-*>]|\d+\.)\s*/, '').trim().slice(0, 220) : '';
+}
+
+// ------------------------------------------------------------------ properties
+
+/** Front-matter keys the app keeps for itself (not shown as properties). */
+const HIDDEN_PROPS = new Set(['type', 'marginalia-entry']);
+const PROP_LABEL = { 'first-name': 'First name', 'middle-name': 'Middle name(s)', 'last-name': 'Last name', born: 'Born', died: 'Died', nationality: 'Nationality',
+  field: 'Field', contact: 'Contact', website: 'Website', aliases: 'Aliases', tags: 'Tags', photo: 'Photo' };
+
+/** One property value: links clickable, tags as chips, web addresses as links, lists one after another. */
+function propValue(k, v, go) {
+  const items = (Array.isArray(v) ? v : [v]).map(x => String(x == null ? '' : x).trim()).filter(Boolean);
+  if (!items.length) return h('span', { class: 'muted' }, 'empty');
+  if (k === 'tags') return h('span', { class: 'tags' }, items.map(t => h('span', { class: 'tag' }, '#' + t.replace(/^#/, ''))));
+  return h('span', { class: 'kpropvals' }, items.map(x =>
+    /^https?:\/\//i.test(x) ? h('a', { class: 'kpropval', href: x, target: '_blank', rel: 'noopener' }, x.replace(/^https?:\/\//, ''))
+      : h('span', { class: 'kpropval' }, knowInline(x, go))));
+}
+
+/** The note's properties (its front matter), as Obsidian shows them, with Edit opening the form. */
+function propsBlock(e, go, open) {
+  const keys = Object.keys(e.fields || {}).filter(k => !HIDDEN_PROPS.has(k) && !(k === 'photo' && !/^https?:/i.test(kStr(e, k))));
+  const filled = keys.filter(k => kList(e, k).length);
+  return h('details', { class: 'kprops', open: open || null },
+    h('summary', null, h('span', { class: 'label' }, `Properties · ${filled.length}`)),
+    h('div', { class: 'kproprows' }, keys.map(k => h('div', { class: 'kproprow' + (kList(e, k).length ? '' : ' empty') },
+      h('span', { class: 'kpropkey' }, PROP_LABEL[k] || k), propValue(k, e.fields[k], go)))),
+    h('div', { class: 'nvacts', style: { margin: '6px 0 0' } }, h('button', { class: 'btn quiet', onclick: () => editDetailsDialog(e, () => drawVault()) }, 'Edit properties…')));
 }
 
 async function putPhoto(e, file) {
@@ -166,6 +206,17 @@ function editDetailsDialog(e, done) {
     });
     const aliases = h('input', { value: kList(e, 'aliases').join('; '), placeholder: e.kind === 'person' ? 'Other spellings: H. Arendt; Arendt, Hannah' : 'Other names for it' });
     const tags = h('input', { value: kList(e, 'tags').join(', ') });
+    // Properties the form has no field of its own for (added in Obsidian, or here): name and value.
+    const known = new Set(['photo', 'aliases', 'tags', ...PERSON_FIELDS.map(x => x[0])]);
+    const others = [];
+    const otherRow = (k, v, wasList) => {
+      const key = h('input', { value: k, placeholder: 'Property' }), val = h('input', { value: v, placeholder: wasList ? 'Values, separated with ;' : 'Value' });
+      const row = h('div', { class: 'kotherrow wide' }, key, val, h('button', { class: 'btn quiet', title: 'Empty this property', onclick: () => { val.value = ''; } }, '×'));
+      others.push({ key, val, wasList, from: k }); return row;
+    };
+    const otherBox = h('div', { class: 'wide kothers' }, Object.keys(e.fields || {}).filter(k => !known.has(k) && !HIDDEN_PROPS.has(k))
+      .map(k => otherRow(k, kList(e, k).join(Array.isArray(e.fields[k]) ? '; ' : ''), Array.isArray(e.fields[k]))));
+    const addProp = h('button', { class: 'btn quiet', onclick: () => { const r = otherRow('', '', false); otherBox.append(r); r.firstChild.focus(); } }, '+ Add property');
     const photo = e.kind === 'person' ? h('input', { value: /^https?:/i.test(kStr(e, 'photo')) ? kStr(e, 'photo') : '', placeholder: 'A picture’s web address (or use “Change photo”)' }) : null;
     const fill = e.kind === 'person' ? h('button', { class: 'btn quiet', title: 'Split the name into first, middle and last', onclick: () => {
       let s = title.value.trim().replace(/\s+/g, ' ');
@@ -180,6 +231,12 @@ function editDetailsDialog(e, done) {
       fields.aliases = aliases.value.split(/[;\n]/).map(x => x.trim()).filter(Boolean);
       fields.tags = tags.value.split(/[,;\n]/).map(x => x.trim().replace(/^#/, '')).filter(Boolean);
       if (photo && photo.value.trim()) fields.photo = photo.value.trim();
+      for (const o of others) {
+        const k = o.key.value.trim(); if (!k || HIDDEN_PROPS.has(k) || k in fields) continue;
+        const list = o.wasList || o.val.value.includes(';');
+        fields[k] = list ? o.val.value.split(';').map(x => x.trim()).filter(Boolean) : o.val.value.trim();
+        if (o.from && o.from !== k) fields[o.from] = '';
+      }
       const newName = title.value.trim();
       try {
         if (e.kind === 'person' && newName && newName !== e.name) {
@@ -209,7 +266,8 @@ function editDetailsDialog(e, done) {
       rows,
       photo ? h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Photo from the web'), photo) : null,
       e.kind !== 'note' ? h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Aliases (separate with ;)'), aliases) : null,
-      h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Tags'), tags)),
+      h('label', { class: 'wide' }, h('span', { class: 'label' }, 'Tags'), tags),
+      h('div', { class: 'wide' }, h('span', { class: 'label' }, 'Other properties'), otherBox, addProp)),
       e.kind === 'person' ? h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Changing the name renames the person everywhere: you are asked to confirm first.') : null,
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn fill', onclick: save }, 'Save')));
   });
@@ -426,8 +484,10 @@ function mentionsBlock(e, go) {
   const m = knowData.mentions(e);
   const n = m.notes.length + m.entries.length;
   return h('div', { class: 'nvback' }, h('div', { class: 'label' }, `Linked mentions · ${n}`),
-    n ? [m.entries.map(x => h('div', { class: 'nvmention' }, kLinkEl(x, go), h('span', { class: 'muted' }, ' · ' + KIND_LABEL[x.kind].toLowerCase()))),
-      m.notes.map(x => h('div', { class: 'nvmention' }, h('a', { class: 'nlink', href: `#/notes/n/${x.id}`, onclick: ev => { ev.preventDefault(); go(`#/notes/n/${x.id}`); } }, x.title || 'Untitled'), h('span', { class: 'muted' }, ' · ' + x.documentTitle)))]
+    n ? [m.entries.map(x => h('div', { class: 'nvmention' }, kLinkEl(x, go), h('span', { class: 'muted' }, ' · ' + KIND_LABEL[x.kind].toLowerCase()),
+        linkingLine(x.writing, kNames(e)) ? h('div', { class: 'muted nvmline' }, knowInline(linkingLine(x.writing, kNames(e)), go)) : null)),
+      m.notes.map(x => h('div', { class: 'nvmention' }, h('a', { class: 'nlink', href: `#/notes/n/${x.id}`, onclick: ev => { ev.preventDefault(); go(`#/notes/n/${x.id}`); } }, x.title || 'Untitled'), h('span', { class: 'muted' }, ' · ' + x.documentTitle),
+        linkingLine(x.userNotes, kNames(e)) ? h('div', { class: 'muted nvmline' }, knowInline(linkingLine(x.userNotes, kNames(e)), go)) : null))]
       : h('div', { class: 'muted' }, `No note links here yet. Type [[${e.name}]] in a note to link to it.`));
 }
 
@@ -456,6 +516,7 @@ function personPage(e, mid, right, go) {
           h('span', null, h('b', null, works.length), works.length === 1 ? ' work' : ' works'), h('span', null, h('b', null, read), ' read'),
           h('span', null, h('b', null, notesOn), notesOn === 1 ? ' note on them' : ' notes on them'), h('span', null, h('b', null, passages.length), passages.length === 1 ? ' passage about them' : ' passages about them')))),
     entryActions(e, go, h('button', { class: 'btn', onclick: () => pickPhoto(e, () => drawVault()) }, e.photo || e.photoUrl ? 'Change photo' : 'Add photo')),
+    propsBlock(e, go, false),
     writingBlock(e, go, 'Nothing written about this person yet. Press Write, or add passages from what you read about them (“Add to…” on a note or a selection).'),
     h('h2', { class: 'nvh', id: 'kworks' }, 'Works'), worksBlock(works, go),
     h('h2', { class: 'nvh', id: 'kpass' }, 'Passages about them'), passagesBlock(passages, go, 'ml.kPersonPass', n => unlinkPassage(e, n)),
@@ -475,6 +536,7 @@ function conceptPage(e, mid, right, go) {
     kList(e, 'aliases').length ? h('div', { class: 'muted', style: { margin: '-8px 0 10px' } }, 'Also: ' + kList(e, 'aliases').join('; ')) : null,
     h('div', { class: 'kcounts', style: { marginBottom: '6px' } }, h('span', null, h('b', null, passages.length), passages.length === 1 ? ' passage' : ' passages'), h('span', null, h('b', null, sources.length), sources.length === 1 ? ' source' : ' sources')),
     entryActions(e, go),
+    propsBlock(e, go, true),
     writingBlock(e, go, 'Your description of this concept. Write what it means, how the authors you read use it, where they disagree… Press Write.'),
     h('h2', { class: 'nvh', id: 'klit' }, 'Literature'),
     sources.length ? h('div', { class: 'ksources' }, sources.map(d => h('a', { class: 'ksrc', href: `#/notes/b/${d.id}`, title: d.title, onclick: ev => { ev.preventDefault(); go(`#/notes/b/${d.id}`); } }, h('img', { src: coverUrl(d), alt: '', loading: 'lazy' })))) : null,
@@ -488,7 +550,7 @@ function freePage(e, mid, right, go) {
   const tags = kList(e, 'tags');
   put(mid, crumbsOf(go, crumbTo(go, 'Freehand notes', '#/notes/free'), e.name),
     h('h1', { class: 'nvtitle' }, e.name),
-    tags.length ? h('div', { class: 'tags', style: { marginBottom: '10px' } }, tags.map(t => h('span', { class: 'tag' }, '#' + t))) : null,
+    propsBlock(e, go, true),
     writingBlock(e, go, 'An empty note. Press Write. Type [[ to link to a note, a person or a concept.'),
     entryActions(e, go, [
       h('button', { class: 'btn', title: 'Make this a person note (moves it to Authors)', onclick: () => convertMenu(e).find(x => /person/.test(x.label)).fn() }, 'Make person note'),

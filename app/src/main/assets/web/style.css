@@ -1016,6 +1016,37 @@ main.tsearch input[type=search] { flex: 1; font-size: 17px; padding: 10px 12px; 
 .nvprops > div { display: grid; grid-template-columns: 70px 1fr; gap: 10px; align-items: baseline; }
 .nvquote { margin: 0 0 14px; padding-left: 12px; border-left: 3px solid var(--ink); font-family: var(--serif); font-size: 17px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .nvtext { white-space: pre-wrap; font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+/* Note text the way Obsidian shows it (nview.js richBody): callouts, embeds, code blocks. */
+.mdcallout { display: block; margin: 8px 0; padding: 6px 12px 8px; border-left: 3px solid var(--ink); background: var(--wash); white-space: normal; }
+.mdcallout > summary, .mdcallhead { display: flex; gap: 8px; align-items: baseline; font-weight: 600; cursor: default; list-style: none; }
+.mdcallout > summary { cursor: pointer; }
+.mdcallout > summary::-webkit-details-marker { display: none; }
+details.mdcallout > summary::before { content: '▸'; font-size: 12px; }
+details.mdcallout[open] > summary::before { content: '▾'; }
+.mdcalltype { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.mdcallbody { white-space: pre-wrap; margin-top: 4px; font-weight: normal; }
+.mdcode { margin: 8px 0; border: 1px solid var(--rule); white-space: normal; }
+.mdcodelang { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 4px 10px; border-bottom: 1px solid var(--rule); }
+.mdcode pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; white-space: pre; }
+.mdembed { display: inline-block; }
+.mdembed.missing { color: var(--muted); }
+.mdembed.box { display: block; margin: 8px 0; padding: 6px 0 6px 12px; border-left: 1px solid var(--ink); white-space: normal; }
+.mdembedhead { font-size: 13px; margin-bottom: 4px; }
+.mdembedbody { white-space: pre-wrap; }
+.mdembed.box .nvquote { font-size: 15px; margin-bottom: 6px; }
+.mdimg { display: block; max-width: 100%; margin: 8px 0; }
+.kprops { margin: 4px 0 14px; }
+.kprops > summary { cursor: pointer; padding: 4px 0; }
+.kproprows { display: grid; gap: 4px; font-size: 13px; margin-top: 4px; }
+.kproprow { display: grid; grid-template-columns: 140px 1fr; gap: 10px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.kproprow.empty { opacity: .65; }
+.kpropkey { color: var(--muted); overflow-wrap: anywhere; }
+.kpropvals { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.kothers { display: grid; gap: 6px; margin: 4px 0 6px; }
+.kotherrow { display: grid; grid-template-columns: 1fr 2fr auto; gap: 6px; }
+.nvmline { font-size: 13px; margin-top: 2px; }
+body.tabletapp .kproprows { font-size: 15px; }
+body.tabletapp .mdcode pre { font-size: 14px; }
 .nvacts { margin: 18px 0; display: flex; gap: 6px; flex-wrap: wrap; }
 .nvacts .btn { padding: 4px 10px; font-size: 12px; }
 .nvh { font-family: var(--serif); font-size: 20px; margin: 22px 0 8px; }
@@ -1503,7 +1534,7 @@ html[data-theme="dark"] .wtexarea .cm-atom, html[data-theme="dark"] .wtexarea .c
 .phrasehead { position: sticky; top: 0; background: var(--paper); display: flex; align-items: center; gap: 8px; padding: 8px 0 6px; border-bottom: 1px solid var(--line); z-index: 1; }
 .phrasefor { font-family: var(--serif, Georgia, serif); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .phrasesec { margin-top: 10px; }
-.phraselabel { font: 600 10.5px var(--mono, monospace); text-transform: uppercase; letter-spacing: .05em; opacity: .65; margin-bottom: 4px; }
+.phraselabel { font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: .05em; opacity: .65; margin-bottom: 4px; }
 .phrasesense { margin: 6px 0 8px; }
 .phrasegloss { font-size: 12px; opacity: .8; margin-bottom: 3px; }
 .phrasechips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -1525,13 +1556,13 @@ html[data-theme="dark"] .wtexarea .cm-atom, html[data-theme="dark"] .wtexarea .c
 .crscrumbs { font-size: 13px; margin-bottom: 8px; } .crscrumbs a { color: inherit; }
 .crshead { display: flex; align-items: flex-end; gap: 8px; margin: 6px 0 14px; flex-wrap: wrap; }
 .crshead h1 { margin: 2px 0 0; font-family: var(--serif, Georgia, serif); }
-.crskind { font: 600 11px var(--mono, monospace); text-transform: uppercase; letter-spacing: .05em; opacity: .65; }
+.crskind { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .05em; opacity: .65; }
 .crsgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .crscard { display: grid; gap: 6px; padding: 14px 16px; border: 1.5px solid var(--ink); background: var(--card); color: inherit; text-decoration: none; box-shadow: 3px 3px 0 var(--ink); }
 .crscard:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); }
 .crscard.big { min-height: 110px; }
 .crstitle { font-family: var(--serif, Georgia, serif); font-size: 19px; font-weight: 600; line-height: 1.25; }
-.crschips { display: flex; flex-wrap: wrap; gap: 4px; } .crschip { font: 11px var(--mono, monospace); border: 1px solid var(--line); padding: 1px 6px; }
+.crschips { display: flex; flex-wrap: wrap; gap: 4px; } .crschip { font: 11px var(--mono); border: 1px solid var(--line); padding: 1px 6px; }
 .crsdesc { max-width: 760px; line-height: 1.5; }
 .crssec { margin-top: 22px; } .crssec h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .05em; margin: 0 0 8px; }
 .crslinks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -1539,16 +1570,16 @@ html[data-theme="dark"] .wtexarea .cm-atom, html[data-theme="dark"] .wtexarea .c
 .crspeople { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
 .crsperson { display: flex; gap: 12px; padding: 10px; border: 1px solid var(--line); background: var(--card); font-size: 13px; align-items: flex-start; }
 .crsperson.add { align-items: center; justify-content: center; cursor: pointer; color: inherit; font: inherit; min-height: 90px; border-style: dashed; }
-.crsphoto { width: 72px; height: 88px; object-fit: cover; flex: none; background: var(--paper); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font: 600 18px var(--mono, monospace); opacity: .9; overflow: hidden; }
+.crsphoto { width: 72px; height: 88px; object-fit: cover; flex: none; background: var(--paper); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font: 600 18px var(--mono); opacity: .9; overflow: hidden; }
 .crsphoto img { width: 100%; height: 100%; object-fit: cover; } .crsphoto.none { font-size: 16px; opacity: .55; }
 .crspinfo { display: grid; gap: 2px; min-width: 0; } .crspinfo a { color: inherit; word-break: break-all; }
 .crspname { font-weight: 700; font-size: 15px; }
 .crsoutline { display: grid; gap: 8px; }
 .crssession { display: grid; grid-template-columns: 170px 1fr; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); background: var(--card); }
 .crssession.past { opacity: .78; } .crssession.next { border: 2px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); opacity: 1; }
-.crsdate { font-weight: 700; } .crsnext { display: inline-block; margin-top: 4px; font: 600 10.5px var(--mono, monospace); text-transform: uppercase; background: var(--ink); color: var(--paper); padding: 1px 6px; }
+.crsdate { font-weight: 700; } .crsnext { display: inline-block; margin-top: 4px; font: 600 10.5px var(--mono); text-transform: uppercase; background: var(--ink); color: var(--paper); padding: 1px 6px; }
 .crstopic { display: flex; align-items: center; gap: 6px; font-family: var(--serif, Georgia, serif); font-size: 16px; }
-.crskindtag { font: 600 10.5px var(--mono, monospace); text-transform: uppercase; border: 1px solid var(--line); padding: 1px 5px; }
+.crskindtag { font: 600 10.5px var(--mono); text-transform: uppercase; border: 1px solid var(--line); padding: 1px 5px; }
 .crsnote { font-size: 13px; white-space: pre-wrap; margin: 4px 0; opacity: .85; }
 .crsreads { display: grid; gap: 4px; margin-top: 6px; }
 .crsread { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-top: 1px dashed var(--line); font-size: 13px; }
@@ -1586,10 +1617,10 @@ html[data-theme="dark"] .wtexarea .cm-atom, html[data-theme="dark"] .wtexarea .c
 .calday.today, .calcell.today { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
 .calhead { font-size: 13px; border-bottom: 1px solid var(--line); padding-bottom: 4px; margin-bottom: 2px; }
 .calmonth { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-.calwd { font: 600 11px var(--mono, monospace); text-transform: uppercase; text-align: center; padding: 2px 0; }
+.calwd { font: 600 11px var(--mono); text-transform: uppercase; text-align: center; padding: 2px 0; }
 .calcell { border: 1px solid var(--line); border-radius: 5px; min-height: 104px; padding: 4px; background: var(--card); display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
 .calcell.other { opacity: .5; }
-.calnum { font: 12px var(--mono, monospace); }
+.calnum { font: 12px var(--mono); }
 .calmore { font-size: 11px; cursor: pointer; }
 .calitem { border-left: 3px solid var(--soft); padding: 2px 5px; font-size: 12.5px; line-height: 1.3; cursor: pointer; border-radius: 3px; background: var(--wash); display: flex; flex-direction: column; }
 .calmonth .calitem { flex-direction: row; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
@@ -1600,7 +1631,7 @@ html[data-theme="dark"] .wtexarea .cm-atom, html[data-theme="dark"] .wtexarea .c
 .caltitle { overflow: hidden; text-overflow: ellipsis; }
 .calsub { font-size: 11px; }
 .calchip { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; vertical-align: middle; }
-.calmark { font: 600 10px var(--mono, monospace); text-transform: uppercase; letter-spacing: .04em; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-left: 6px; opacity: .75; white-space: nowrap; }
+.calmark { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .04em; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-left: 6px; opacity: .75; white-space: nowrap; }
 .caldesc { white-space: pre-wrap; font-size: 14px; max-height: 40vh; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
 .calcourse .calrow, .calpickrow { display: grid; grid-template-columns: 14px 130px 100px 1fr; gap: 8px; align-items: center; padding: 4px 2px; border-bottom: 1px solid var(--line); font-size: 13.5px; cursor: pointer; }
 .calpick { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
@@ -1923,7 +1954,7 @@ main.wspage { max-width: none; padding: 0; display: flex; flex-direction: column
 .pgcompare { border: 1px solid var(--ink); padding: 10px; margin-bottom: 12px; }
 .pgpair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
 .pgpair figure { margin: 0; }
-.pgpair figcaption { font: 600 11px/1.4 var(--mono, monospace); text-transform: uppercase; margin-bottom: 4px; }
+.pgpair figcaption { font: 600 11px/1.4 var(--mono); text-transform: uppercase; margin-bottom: 4px; }
 .pgpair .pgphoto { width: 100%; max-height: 60vh; object-fit: contain; border: 1px solid var(--rule); background: #fff; }
 .pggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
 .pgcell { display: flex; flex-direction: column; gap: 4px; }
