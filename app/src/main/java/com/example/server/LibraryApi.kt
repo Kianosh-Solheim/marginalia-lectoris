@@ -892,6 +892,14 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                     .put("folders", JSONObject().put("person", Knowledge.dir(root, Knowledge.Kind.PERSON).absolutePath).put("concept", Knowledge.dir(root, Knowledge.Kind.CONCEPT).absolutePath).put("note", Knowledge.dir(root, Knowledge.Kind.NOTE).absolutePath))
                     .toString()))
             }
+            // Canvases (.canvas, JSON Canvas): boards, course maps and the graph (canvas.js).
+            s == listOf("canvases") && m == "GET" -> return noStore(HttpResponse.json(JSONObject().put("canvases", com.example.reader.Canvases.list(root)).toString()))
+            s == listOf("canvas") && m == "GET" -> return noStore(HttpResponse.json(withContext(Dispatchers.IO) { com.example.reader.Canvases.read(root, req.query["path"].orEmpty()) }))
+            s == listOf("canvas") && (m == "PUT" || m == "POST") -> {
+                val text = req.bodyText(8 * 1024 * 1024)
+                withContext(Dispatchers.IO) { com.example.reader.Canvases.write(root, req.query["path"].orEmpty(), text) }
+                return HttpResponse.json("{\"ok\":true}")
+            }
             // The app's notes as rows for Obsidian bases, and the Pages/*.base files (bases.js).
             s == listOf("vault") && m == "GET" -> {
                 val docs = db.documentDao().getAllDocumentsSnapshot()

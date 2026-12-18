@@ -15,7 +15,7 @@
 
 const KIND_OF_ROUTE = { p: 'person', k: 'concept', f: 'note' };
 const ROUTE_OF_KIND = { person: 'p', concept: 'k', note: 'f' };
-const KNOW_ROUTES = new Set(['p', 'k', 'f', 'people', 'concepts', 'free', 'graph']);
+const KNOW_ROUTES = new Set(['p', 'k', 'f', 'people', 'concepts', 'free', 'graph', 'canvases', 'v']);
 const KIND_LABEL = { person: 'Person', concept: 'Concept', note: 'Freehand note' };
 const KIND_LIST = { person: 'People', concept: 'Concepts', note: 'Freehand notes' };
 const KIND_INDEX = { person: 'people', concept: 'concepts', note: 'free' };
@@ -455,6 +455,8 @@ function drawKnowPage(kind, name, mid, right, go) {
     return true;
   }
   if (kind === 'graph') { knowGraphPage(mid, right, go); return true; }
+  if (kind === 'canvases') { canvasListPage(mid, right, go); return true; }
+  if (kind === 'v') { canvasPage(name, mid, right, go); return true; }
   if (kind === 'people' || kind === 'concepts' || kind === 'free') { knowIndexPage({ people: 'person', concepts: 'concept', free: 'note' }[kind], mid, right, go); return true; }
   const e = knowData.find(name, KIND_OF_ROUTE[kind]) || knowData.find(name);
   if (!e) {
@@ -793,6 +795,7 @@ function coverGraph(nodes, edges, go, opts = {}) {
     if (graphLayouts.size > 30) graphLayouts.clear();
     graphLayouts.set(layoutKey, P);
   }
+  if (opts.onLayout) opts.onLayout(nodes, P, edges);
   const NS = 'http://www.w3.org/2000/svg', el = (t, a) => { const e = document.createElementNS(NS, t); Object.entries(a || {}).forEach(([k, v]) => e.setAttribute(k, v)); return e; };
   const xs = P.map(p => p.x), ys = P.map(p => p.y);
   const box0 = N ? { x: Math.min(...xs) - 60, y: Math.min(...ys) - 50, w: Math.max(...xs) - Math.min(...xs) + 120, h: Math.max(...ys) - Math.min(...ys) + 110 } : { x: -100, y: -100, w: 200, h: 200 };
@@ -933,18 +936,22 @@ function knowGraphData(opt) {
 function knowGraphPage(mid, right, go) {
   const opt = Object.assign({ docs: true, people: true, concepts: true, notes: true, withNotes: true }, JSON.parse(localGet('ml.kGraph', '{}')));
   const box = h('div');
+  let last = null;
   const draw = () => {
     clear(box);
     const { nodes, edges } = knowGraphData(opt);
     if (!nodes.length) { put(box, h('div', { class: 'muted', style: { padding: '30px 0' } }, 'Nothing to show with these choices.')); return; }
     if (nodes.length > 900) put(box, h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${nodes.length} items: that is a lot to lay out. Tick “Only books with notes” or leave out people to make it lighter.`));
-    put(box, coverGraph(nodes.slice(0, 1200), edges, go));
+    put(box, coverGraph(nodes.slice(0, 1200), edges, go, { onLayout: (n, P, e) => { last = { n, P, e }; } }));
     put(box, h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, `${nodes.length} items · ${edges.length} links. Solid: wrote it · dashed: a passage is about it · dotted: linked in your writing.`));
   };
   const tick = (k, label) => h('label', { class: 'kcheck' }, h('input', { type: 'checkbox', checked: opt[k], onchange: e => { opt[k] = e.target.checked; localSet('ml.kGraph', JSON.stringify(opt)); draw(); } }), ' ', label);
   mid.classList.add('kgmid');
   put(mid, h('div', { class: 'kghead' }, h('h1', { class: 'nvtitle', style: { margin: 0 } }, 'Graph'),
-    h('div', { class: 'kgopts' }, tick('docs', 'Books and articles'), tick('withNotes', 'Only those with notes'), tick('people', 'People'), tick('concepts', 'Concepts'), tick('notes', 'Freehand notes'))), box);
+    h('div', { class: 'kgopts' }, tick('docs', 'Books and articles'), tick('withNotes', 'Only those with notes'), tick('people', 'People'), tick('concepts', 'Concepts'), tick('notes', 'Freehand notes')),
+    h('div', { class: 'nvacts' },
+      h('button', { class: 'btn', title: 'Save this layout as Pages/Graph.canvas, to rearrange here or in Obsidian', onclick: () => last ? saveGraphCanvas(last.n, last.P, last.e, go) : toast('Nothing laid out yet') }, 'Save as canvas'),
+      h('button', { class: 'btn', onclick: () => go('#/notes/canvases') }, 'Canvases'))), box);
   draw();
   put(right, h('div', { class: 'label' }, 'How to read it'),
     h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Books and articles are their covers, people their photos (or initials), concepts and freehand notes their names. Click one to open it. Drag to move around; use the wheel or + and − to zoom.'),

@@ -6,6 +6,7 @@ import com.example.data.StorageManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.SettingsEntity
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 
@@ -174,6 +175,10 @@ object CourseVault {
         val coursesRoot = File(root, "Courses")
         val data = runCatching { Courses.data(context) }.getOrNull() ?: return
         val ps = data.optJSONArray("programmes") ?: return
+        val db = AppDatabase.getInstance(context)
+        val docs = runCatching { db.documentDao().getAllDocumentsSnapshot() }.getOrDefault(emptyList()).associateBy { it.id }
+        val hls = runCatching { db.highlightDao().getAllHighlights().first() }.getOrDefault(emptyList()).groupBy { it.documentId }
+        val links = KnowledgeLinks.get(context.filesDir)
         for (a in 0 until ps.length()) {
             val p = ps.optJSONObject(a) ?: continue
             val sems = p.optJSONArray("semesters") ?: continue
@@ -193,9 +198,60 @@ object CourseVault {
                             CourseSessions.writeMoc(ref, dir, CourseSessions.docTitles(context, ref))
                         }.onFailure { Log.w(TAG, "Could not write the lecture note", it) }
                     }
+                    runCatching { writeCourseMap(root, coursesRoot, c, docs, hls, links) }.onFailure { Log.w(TAG, "Could not write the course map", it) }
                 }
             }
         }
+    }
+
+    /** The book's or article's overview note, as a path from the library folder ("Books/…/Notes on ….md"), or null. */
+    private fun overviewPath(root: File, d: com.example.data.local.DocumentEntity): String? {
+        val dir = File(d.filePath).parentFile?.takeIf { it.isDirectory } ?: return null
+        val mark = FolderSync.DOC_KEY + ": " + d.id
+        val f = (dir.listFiles() ?: emptyArray()).firstOrNull { it.isFile && it.extension.equals("md", true) &&
+            runCatching { it.bufferedReader().useLines { ls -> ls.take(80).any { l -> l.trim() == mark } } }.getOrDefault(false) } ?: return null
+        return runCatching { f.canonicalFile.relativeTo(root.canonicalFile).path.replace(File.separatorChar, '/') }.getOrNull()
+    }
+
+    /**
+     * "<code> Map.canvas" beside the course note: each lecture, the books and articles read for it, and the
+     * concepts their passages are added to. Where you moved the cards is kept; cards of your own stay.
+     */
+    private fun writeCourseMap(root: File, coursesRoot: File, c: JSONObject, docs: Map<Long, com.example.data.local.DocumentEntity>,
+                               hls: Map<Long, List<com.example.data.local.HighlightEntity>>, links: KnowledgeLinks) {
+        val ss = c.optJSONArray("sessions") ?: return
+        val sessions = (0 until ss.length()).mapNotNull { ss.optJSONObject(it) }.filter { kindFolder(it.optString("kind")) != null }
+            .sortedWith(compareBy({ kindFolder(it.optString("kind")) }, { number(c, it) }))
+        if (sessions.isEmpty()) return
+        val cards = ArrayList<Canvases.Card>(); val lines = ArrayList<Canvases.Line>()
+        val placed = HashSet<String>()
+        var docRow = 0; var conceptRow = 0
+        sessions.forEachIndexed { i, x ->
+            val ref = CourseSessions.Ref(c, x)
+            val kind = kindFolder(x.optString("kind")) ?: return@forEachIndexed
+            val name = lectureName(ref) ?: return@forEachIndexed
+            val lid = "ml-l-" + x.optString("id")
+            cards += Canvases.Card(lid, "Courses/${courseDirName(c)}/$kind/$name/$name.md", 0, i * 180, 320, 140)
+            val rs = x.optJSONArray("readings") ?: return@forEachIndexed
+            for (j in 0 until rs.length()) {
+                val r = rs.optJSONObject(j) ?: continue
+                val d = docs[r.optLong("docId", 0L)] ?: continue
+                val did = "ml-d-" + d.id
+                if (placed.add(did)) {
+                    val path = overviewPath(root, d) ?: continue
+                    cards += Canvases.Card(did, path, 480, docRow++ * 160, 320, 130)
+                    // The concepts the passages of this reading are added to.
+                    hls[d.id].orEmpty().flatMap { h -> links.of(KnowledgeLinks.keyOf(h.uuid, h.id)).second }.distinctBy { Knowledge.key(it) }.forEach { k ->
+                        val cid = "ml-c-" + Knowledge.key(k).replace(' ', '-')
+                        if (placed.add(cid)) cards += Canvases.Card(cid, "Concepts/${Knowledge.fileName(k)}.md", 960, conceptRow++ * 140, 280, 100)
+                        lines += Canvases.Line("ml-e-$did-$cid", did, cid)
+                    }
+                }
+                if (cards.none { it.id == did }) continue
+                lines += Canvases.Line("ml-e-$lid-$did", lid, did, if (optional(r)) "further" else "essential")
+            }
+        }
+        Canvases.merge(File(File(coursesRoot, courseDirName(c)), courseDirName(c) + " Map.canvas"), cards, lines.distinctBy { it.id })
     }
 
     private fun writeCourse(root: File, coursesRoot: File, p: JSONObject, sem: JSONObject, c: JSONObject) {
