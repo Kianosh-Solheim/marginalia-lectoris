@@ -890,6 +890,11 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                     .put("folders", JSONObject().put("person", Knowledge.dir(root, Knowledge.Kind.PERSON).absolutePath).put("concept", Knowledge.dir(root, Knowledge.Kind.CONCEPT).absolutePath).put("note", Knowledge.dir(root, Knowledge.Kind.NOTE).absolutePath))
                     .toString()))
             }
+            // The app's notes as rows for Obsidian bases, and the Pages/*.base files (bases.js).
+            s == listOf("vault") && m == "GET" -> {
+                val docs = db.documentDao().getAllDocumentsSnapshot()
+                return noStore(HttpResponse.json(withContext(Dispatchers.IO) { com.example.reader.VaultIndex.json(root, docs) }.toString()))
+            }
             s.isEmpty() && m == "POST" -> {
                 val b = JSONObject(req.bodyText())
                 val title = b.optString("title").trim(); require(title.isNotBlank()) { "Give the note a title." }
