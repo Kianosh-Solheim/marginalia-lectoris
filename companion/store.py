@@ -7,6 +7,7 @@ The companion's own files, shared by the tray (which does the work) and the libr
     jobs/<id>.json          an audiobook to transcribe, match and send
     transcripts/<id>.json   its transcript as it grows (a stopped job continues from here)
     maps/<id>.json          the finished map, until the tablet has it
+    exports/<id>.json       a read-along EPUB to build (exports/<id>/ holds its files until it is sent or saved)
     status.json             what the tray is doing now, for the window
 """
 import json
@@ -179,3 +180,53 @@ def book_language(book_uuid):
 def model_for(code):
     """The speech model to suggest for a book in this language."""
     return {"no": "pc_no", "nb": "pc_no", "nn": "pc_no", "en": "pc_en_exact"}.get(code or "", "pc_other")
+
+
+# ------------------------------------------------------------------ read-along EPUBs
+
+EXPORT_STATES = {
+    "queued": "Waiting its turn",
+    "waiting": "Waits for the tablet",
+    "building": "Building the EPUB",
+    "ready": "Ready: send it to the tablet or save it in a folder",
+    "send": "Waits to be sent to the tablet",
+    "sending": "Sending to the tablet",
+    "done": "Done",
+    "error": "Stopped",
+}
+
+
+def exports():
+    out = []
+    d = path("exports", "x")
+    for name in os.listdir(os.path.dirname(d)):
+        if name.endswith(".json"):
+            e = read(os.path.join("exports", name))
+            if e:
+                out.append(e)
+    return sorted(out, key=lambda e: e.get("created", 0))
+
+
+def save_export(e):
+    e["updated"] = time.time()
+    write(os.path.join("exports", e["id"] + ".json"), e)
+
+
+def new_export(book, upgrade=True, convert_audio=True, request_id=None):
+    """A read-along EPUB of a book on the tablet, built here; when it is ready, this computer asks where it goes."""
+    e = {"id": _uuid.uuid4().hex[:12], "uuid": book.get("uuid"), "docId": book.get("id") if "id" in book else book.get("docId"),
+         "title": book.get("title", ""), "upgrade": bool(upgrade), "convertAudio": bool(convert_audio), "request": request_id,
+         "state": "queued", "frac": 0.0, "msg": "", "created": time.time()}
+    save_export(e)
+    return e
+
+
+def export_for(book_uuid):
+    es = [e for e in exports() if e.get("uuid") == book_uuid]
+    return es[-1] if es else None
+
+
+def remove_export(e):
+    import shutil
+    remove(os.path.join("exports", e["id"] + ".json"))
+    shutil.rmtree(os.path.join(DIR, "exports", e["id"]), ignore_errors=True)

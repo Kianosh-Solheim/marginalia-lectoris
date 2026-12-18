@@ -88,3 +88,19 @@ until the next start. Run from this folder, it only links to the new release.
 identical to one made in the browser. `python3 tests/parity.py` (needs Node.js) checks this on random books and
 transcripts, and runs on every change in GitHub Actions together with the three builds and their self-test
 (`--self-test`).
+
+## Read-along EPUBs (Apple Books)
+
+For an EPUB with a sync map, **Export read-along EPUB…** (in the book's pane) builds a copy of the EPUB with the
+audiobook and the sync inside (EPUB 3 Media Overlays). Apple Books on iPhone, iPad and Mac, and other read-aloud
+apps, then read it aloud with each sentence highlighted. The same can be asked from the tablet or the web view
+(**Build on <computer>** in their export dialog); the request reaches the companion within seconds.
+
+- An EPUB 2 book can be upgraded to EPUB 3 (apps only read aloud EPUB 3), keeping its printed page list.
+- Audio Apple Books cannot play (OGG, Opus, FLAC, WAV) can be converted to M4A (AAC) with FFmpeg; the length stays
+  the same, so the sync still fits.
+- When it is ready, the companion asks each time: **Send back to the tablet** (into the book's folder) or **Save in
+  a folder…** (for AirDrop or iCloud Drive, say).
+
+The builder (`epub_export.py`) is the twin of the tablet's (`ReadAlongEpub.kt`); `tests/epub_export_test.py`
+checks it, with EPUBCheck in CI.

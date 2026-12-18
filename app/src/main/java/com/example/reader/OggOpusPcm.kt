@@ -88,6 +88,30 @@ object OggOpusPcm {
         }
     }
 
+    /**
+     * The whole file decoded as 48 kHz mono 16-bit PCM, handed on piece by piece (for converting it to another
+     * format); [onPcm] gets the samples and how many of them are valid, [onProgress] the share done.
+     */
+    fun decodeAll(f: File, onProgress: (Double) -> Unit = {}, onPcm: (ShortArray, Int) -> Unit) {
+        val ix = index(f)
+        val dec = org.concentus.OpusDecoder(48_000, 1)
+        val pcm = ShortArray(48_000 * 120 / 1000)
+        val lastG = ix.granules.lastOrNull { it > 0 } ?: 0L
+        var skip = ix.preSkip.toLong(); var at = 0L; var lastReport = 0L
+        RandomAccessFile(f, "r").use { raf ->
+            for (pkt in packets(raf, ix, ix.firstAudio)) {
+                if (pkt.isEmpty()) continue
+                val n = try { dec.decode(pkt, 0, pkt.size, pcm, 0, pcm.size, false) }
+                catch (_: Exception) { val k = runCatching { org.concentus.OpusPacketInfo.getNumSamples(pkt, 0, pkt.size, 48_000) }.getOrDefault(0).coerceIn(0, pcm.size); java.util.Arrays.fill(pcm, 0, k, 0); k }
+                if (n <= 0) continue
+                at += n
+                if (skip >= n) { skip -= n; continue }
+                if (skip > 0) { val k = skip.toInt(); System.arraycopy(pcm, k, pcm, 0, n - k); onPcm(pcm, n - k); skip = 0 } else onPcm(pcm, n)
+                if (lastG > 0 && at - lastReport > 48_000L * 30) { lastReport = at; onProgress((at.toDouble() / lastG).coerceIn(0.0, 1.0)) }
+            }
+        }
+    }
+
     /** 16 kHz mono 16-bit little-endian PCM of [lenMs] from [fromMs]. */
     fun window(f: File, fromMs: Long, lenMs: Long): ByteArray {
         val ix = index(f)

@@ -50,6 +50,9 @@ object CompanionStatus {
         notify(ctx.applicationContext)
     }
 
+    /** Whether the computer's companion is new enough to build read-along EPUBs ([CompanionRequests]). */
+    fun canExport(): Boolean = current() != null && raw?.optBoolean("canExport") == true
+
     fun current(): Status? = state.value?.takeIf { System.currentTimeMillis() - it.at < STALE_MS }
     fun activeJobs(): List<Job> = current()?.jobs?.filter { it.active }.orEmpty()
     fun forBook(uuid: String?): Job? = if (uuid.isNullOrBlank()) null else current()?.jobs?.firstOrNull { it.uuid == uuid && (it.active || it.state == "done") }

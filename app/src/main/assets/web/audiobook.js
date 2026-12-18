@@ -589,16 +589,42 @@ async function abReaderAttach(ctx, viewer, d, bar, root) {
   };
 }
 
-/** Builds “<Title> – with audio.epub” in the book's folder on the tablet, then offers it for download. */
-function abExportEpub(d) {
-  confirmBox('Export the EPUB with the audio built in?',
-    'A copy of the EPUB is made in the book’s folder on the tablet, with the audio files and the sync inside (EPUB 3 Media Overlays) — other reading apps can then read it aloud with the text following. Your EPUB is not changed. The copy is as large as the book and the audio together.',
-    'Export', async () => {
-      toast('Building the EPUB on the tablet… (large audiobooks take a minute or two)', 0);
-      try {
-        const r = await api(`doc/${d.id}/audiobook/export-epub`, { method: 'POST', timeout: 1800000 });
-        toast(`Saved in the book’s folder: ${r.name} (${fmtSize(r.size)}) · ${r.placed} of ${r.sentences} sentences marked`, 6000);
-        download(`doc/${d.id}/files?rel=${encodeURIComponent(r.name)}&download=1`, 'Downloading…');
-      } catch (e) { fail(e); }
-    });
+/**
+ * A read-along EPUB (EPUB 3 Media Overlays) for Apple Books and other read-aloud apps: “<Title> – with audio.epub”.
+ * Offers, when they apply, to upgrade an EPUB 2 book to EPUB 3 and to convert audio Apple Books cannot play to
+ * M4A; builds it on the tablet (then downloads it), or on the computer when Marginalia Companion is on the Wi-Fi.
+ */
+async function abExportEpub(d) {
+  let info;
+  try { info = await api(`doc/${d.id}/audiobook/export-epub`); } catch (e) { fail(e); return; }
+  modal((box, close) => {
+    const up = h('input', { type: 'checkbox' }); up.checked = true;
+    const conv = h('input', { type: 'checkbox' }); conv.checked = true;
+    const opts = () => ({ upgrade: info.needsUpgrade ? up.checked : true, convertAudio: info.unplayable.length ? conv.checked : true });
+    const choice = (cb, title, note) => h('label', { class: 'row', style: { gap: '8px', alignItems: 'flex-start', margin: '8px 0' } }, cb, h('span', null, h('b', null, title), h('br'), h('span', { class: 'muted' }, note)));
+    const pc = info.computer;
+    box.append(
+      h('h2', null, 'Export the EPUB with the audio built in'),
+      h('p', null, 'A copy of the EPUB with the audio files and the sync inside (EPUB 3 Media Overlays). Apple Books on iPhone, iPad and Mac, and other read-aloud apps, then read it aloud with each sentence highlighted. Your EPUB is not changed. The copy is as large as the book and the audio together.'),
+      info.needsUpgrade ? choice(up, 'Upgrade to EPUB 3', `This book is EPUB ${info.epubVersion || '2'}. Apps only read aloud EPUB 3, so the copy gets an EPUB 3 table of contents (with the printed page list) and metadata. The old table of contents stays for older apps.`) : null,
+      info.unplayable.length ? choice(conv, 'Convert audio to M4A', `Apple Books cannot play ${info.unplayable.join(', ')}. The copy gets the audio as M4A (AAC) instead, the same length, so the sync still fits. Your audio files are not changed.`) : null,
+      pc && !pc.canExport ? h('p', { class: 'muted' }, `Marginalia Companion on ${pc.name} is too old to build EPUBs; update it to build them there.`) : null,
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: close }, 'Cancel'),
+        pc && pc.canExport ? h('button', { class: 'btn', title: 'Faster, and it is saved on the computer (where AirDrop or iCloud Drive reach your Apple devices) or sent back here: the computer asks which', onclick: async () => {
+          close();
+          try { const r = await api(`doc/${d.id}/audiobook/export-epub/computer`, { method: 'POST', json: opts() }); toast(`Sent to ${r.computer}: it builds the EPUB and asks there where to put it`, 6000); } catch (e) { fail(e); }
+        } }, `Build on ${pc.name}`) : null,
+        h('button', { class: 'btn fill', onclick: async () => {
+          close();
+          toast((info.unplayable.length && conv.checked ? 'Converting the audio and building the EPUB on the tablet… (this can take a while)' : 'Building the EPUB on the tablet… (large audiobooks take a minute or two)'), 0);
+          try {
+            const r = await api(`doc/${d.id}/audiobook/export-epub`, { method: 'POST', json: opts(), timeout: 7200000 });
+            const notes = [r.upgraded ? 'upgraded to EPUB 3' : '', r.converted ? `${r.converted} audio file${r.converted > 1 ? 's' : ''} converted to M4A` : ''].filter(Boolean).join(' · ');
+            toast(`Saved in the book’s folder: ${r.name} (${fmtSize(r.size)}) · ${r.placed} of ${r.sentences} sentences marked${notes ? ' · ' + notes : ''}`, 6000);
+            download(`doc/${d.id}/files?rel=${encodeURIComponent(r.name)}&download=1`, 'Downloading…');
+          } catch (e) { fail(e); }
+        } }, pc && pc.canExport ? 'Build on the tablet' : 'Export'))
+    );
+  });
 }
