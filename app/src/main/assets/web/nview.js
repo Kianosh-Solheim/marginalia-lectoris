@@ -18,18 +18,22 @@ function noteIndex(list) {
   };
   list.forEach(n => {
     const ids = new Set();
-    for (const m of String(n.userNotes || '').matchAll(NOTE_LINK)) { const t = resolve(m[1], n); if (t) ids.add(t.id); }
+    for (const m of String(n.userNotes || '').matchAll(NOTE_LINK)) { const t = resolve(m[1].split('#')[0], n); if (t) ids.add(t.id); }
     out.set(n.id, [...ids]);
     ids.forEach(id => { if (!back.has(id)) back.set(id, []); back.get(id).push(n.id); });
   });
   return { byId, resolve, out: id => (out.get(id) || []).map(i => byId.get(i)), back: id => (back.get(id) || []).map(i => byId.get(i)) };
 }
-/** Note text with its [[links]] made clickable. */
-function noteBody(text, from, idx, go) {
+/** The note a link points at: "Title#Heading" and "Title#^block" both point at "Title". */
+const linkTarget = t => String(t || '').split('#')[0].trim();
+
+/** Note text with its [[links]] made clickable (one run of text, no blocks). */
+function noteInline(text, from, idx, go) {
   const out = []; let last = 0; const s = String(text || '');
   for (const m of s.matchAll(NOTE_LINK)) {
     if (m.index > last) out.push(s.slice(last, m.index));
-    const t = idx.resolve(m[1], from), k = !t && typeof knowData !== 'undefined' && knowData ? knowData.find(m[1]) : null;
+    const name = linkTarget(m[1]) || m[1];
+    const t = idx.resolve(name, from), k = !t && typeof knowData !== 'undefined' && knowData ? knowData.find(name) : null;
     out.push(t ? h('a', { class: 'nlink', href: `#/notes/n/${t.id}`, title: t.documentTitle, onclick: e => { e.preventDefault(); go(`#/notes/n/${t.id}`); } }, m[2] || m[1])
       : k ? h('a', { class: 'nlink', href: kHref(k), title: KIND_LABEL[k.kind], onclick: e => { e.preventDefault(); go(kHref(k)); } }, m[2] || m[1])
       : h('span', { class: 'nlink missing', title: 'No note has this title (yet)' }, m[2] || m[1]));
@@ -37,6 +41,124 @@ function noteBody(text, from, idx, go) {
   }
   if (last < s.length) out.push(s.slice(last));
   return out;
+}
+
+/**
+ * What an embed (![[Name]]) or a link points at, for showing it inline: a passage note, a person,
+ * concept or freehand note, or a book or article in the library (by its title or file name).
+ * { title, href, text, quote } or null.
+ */
+function embedLookup(name, from, idx) {
+  const docs = typeof notesCache !== 'undefined' && notesCache ? Object.values(notesCache.docs) : [];
+  if (/\.(pdf|epub)$/i.test(name)) {
+    const k = norm(name), bare = k.replace(/\.(pdf|epub)$/i, '');
+    const d = docs.find(x => norm(x.fileName || '') === k || norm(x.sourceFile || '') === k || norm(x.title || '') === bare);
+    return d ? { title: d.title, href: `#/book/${d.id}`, doc: d } : null;
+  }
+  const t = idx && idx.resolve(name, from);
+  if (t) return { title: t.title || 'Untitled', href: `#/notes/n/${t.id}`, text: t.userNotes || '', quote: t.highlightedText || '', where: t.documentTitle };
+  const k = typeof knowData !== 'undefined' && knowData ? knowData.find(name) : null;
+  if (k) return { title: k.name, href: kHref(k), text: k.writing || '', where: KIND_LABEL[k.kind] };
+  return null;
+}
+
+/** The part of [text] under the heading [head] (up to the next heading as high or higher). */
+function sectionOf(text, head) {
+  const lines = String(text || '').split('\n'), want = norm(head).trim();
+  const at = lines.findIndex(l => { const m = l.match(/^(#{1,6})\s+(.*)$/); return m && norm(m[2]).trim() === want; });
+  if (at < 0) return '';
+  const level = lines[at].match(/^#+/)[0].length;
+  let end = lines.findIndex((l, i) => i > at && /^#{1,6}\s/.test(l) && l.match(/^#+/)[0].length <= level);
+  if (end < 0) end = lines.length;
+  return lines.slice(at + 1, end).join('\n').trim();
+}
+
+const CALLOUT_HEAD = /^>\s?\[!([\w-]+)\]([+-]?)[ \t]*(.*)$/;
+const EMBED = /!\[\[([^\[\]|]+)(?:\|([^\[\]]+))?\]\]|!\[([^\]]*)\]\((https?:[^)\s]+)\)/g;
+const CALLOUT_NAMES = { note: 'Note', abstract: 'Abstract', summary: 'Summary', tldr: 'TL;DR', info: 'Info', todo: 'To do', tip: 'Tip', hint: 'Hint', important: 'Important',
+  success: 'Success', check: 'Check', done: 'Done', question: 'Question', help: 'Help', faq: 'FAQ', warning: 'Warning', caution: 'Caution', attention: 'Attention',
+  failure: 'Failure', fail: 'Failure', missing: 'Missing', danger: 'Danger', error: 'Error', bug: 'Bug', example: 'Example', quote: 'Quote', cite: 'Quote' };
+
+/**
+ * Note text the way Obsidian shows it: [[links]], callouts (> [!NOTE] Title, folded with "-"),
+ * embeds (![[Note]], ![[Note#Heading]], ![[file.pdf]]), web pictures and fenced code blocks
+ * (a ```base block is shown as its text until bases are drawn). The text itself is not changed.
+ * o: { inline(text) → nodes, lookup(name) → embedLookup result, go(href) }
+ */
+function richBody(text, o, depth = 0) {
+  const lines = String(text || '').split('\n'), out = [];
+  let buf = [], afterBlock = false;
+  const flush = beforeBlock => {
+    let t = buf.join('\n'); buf = [];
+    if (afterBlock) t = t.replace(/^\n+/, '');
+    if (beforeBlock) t = t.replace(/\n+$/, '');
+    if (t) out.push(richInline(t, o, depth));
+  };
+  const block = el => { flush(true); out.push(el); afterBlock = true; };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const fence = l.match(/^\s*(```+|~~~+)\s*([\w-]*)\s*$/);
+    if (fence) {
+      let j = i + 1; const body = [];
+      while (j < lines.length && !lines[j].trim().startsWith(fence[1])) body.push(lines[j++]);
+      if (j < lines.length) {
+        const lang = fence[2].toLowerCase();
+        block(h('div', { class: 'mdcode' + (lang === 'base' ? ' mdbase' : '') },
+          lang ? h('div', { class: 'mdcodelang' }, lang === 'base' ? 'Obsidian base' : lang) : null,
+          h('pre', null, h('code', null, body.join('\n')))));
+        i = j; continue;
+      }
+    }
+    const c = l.match(CALLOUT_HEAD);
+    if (c) {
+      const body = []; let j = i + 1;
+      while (j < lines.length && /^>/.test(lines[j])) body.push(lines[j++].replace(/^>\s?/, ''));
+      const kind = c[1].toLowerCase(), named = CALLOUT_NAMES[kind] || (kind[0].toUpperCase() + kind.slice(1)), title = c[3].trim();
+      const inner = body.join('\n').trim();
+      const head = [h('span', { class: 'mdcalltype' }, named), title && title !== named ? h('span', { class: 'mdcalltitle' }, richInline(title, o, depth)) : null];
+      const content = inner ? h('div', { class: 'mdcallbody' }, richBody(inner, o, depth)) : null;
+      block(c[2] ? h('details', { class: 'mdcallout', 'data-callout': kind, open: c[2] === '+' }, h('summary', null, head), content)
+        : h('div', { class: 'mdcallout', 'data-callout': kind }, h('div', { class: 'mdcallhead' }, head), content));
+      i = j - 1; continue;
+    }
+    buf.push(l);
+  }
+  flush(false);
+  return out;
+}
+
+/** One run of text: embeds and pictures shown, the rest through o.inline (links). */
+function richInline(s, o, depth) {
+  const out = []; let last = 0;
+  for (const m of s.matchAll(EMBED)) {
+    if (m.index > last) out.push(o.inline(s.slice(last, m.index)));
+    out.push(m[4] ? h('img', { class: 'mdimg', src: m[4], alt: m[3] || '', loading: 'lazy' }) : embedEl(m[1], m[2], o, depth));
+    last = m.index + m[0].length;
+  }
+  if (last < s.length) out.push(o.inline(s.slice(last)));
+  return out;
+}
+
+function embedEl(raw, alias, o, depth) {
+  const name = linkTarget(raw) || raw.trim(), head = raw.includes('#') ? raw.slice(raw.indexOf('#') + 1).trim() : '';
+  const open = href => ev => { ev.preventDefault(); o.go(href); };
+  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i.test(name))
+    return h('span', { class: 'mdembed missing', title: 'Pictures from the vault are shown in Obsidian' }, '🖼 ' + (alias || name));
+  const r = o.lookup(name);
+  if (!r) return h('span', { class: 'nlink missing', title: 'Nothing has this title (yet)' }, '![[' + raw + ']]');
+  if (r.doc) return h('a', { class: 'mdembed', href: r.href, onclick: open(r.href), title: 'Open in the library' }, '📄 ' + (alias || r.title));
+  if (depth >= 1) return h('a', { class: 'nlink', href: r.href, onclick: open(r.href) }, alias || r.title);
+  const text = head && !head.startsWith('^') ? sectionOf(r.text, head) : r.text;
+  return h('div', { class: 'mdembed box' },
+    h('div', { class: 'mdembedhead' }, h('a', { class: 'nlink', href: r.href, onclick: open(r.href) }, alias || r.title), head ? h('span', { class: 'muted' }, ' › ' + head) : null,
+      r.where ? h('span', { class: 'muted' }, ' · ' + r.where) : null),
+    r.quote && !head ? h('blockquote', { class: 'nvquote' }, r.quote) : null,
+    text ? h('div', { class: 'mdembedbody' }, richBody(text, o, depth + 1)) : (r.quote ? null : h('div', { class: 'muted' }, head ? 'No such heading in that note.' : 'Empty note.')));
+}
+
+/** Note text, shown the way Obsidian shows it, with its [[links]] made clickable. */
+function noteBody(text, from, idx, go) {
+  return richBody(text, { inline: t => noteInline(t, from, idx, go), lookup: name => embedLookup(name, from, idx), go });
 }
 
 /**
