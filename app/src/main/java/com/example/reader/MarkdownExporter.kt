@@ -728,6 +728,7 @@ object MarkdownExporter {
                     add(tag)
                 }
             }
+            CourseVault.readingFor(document.id)?.tags?.forEach { tag -> if (none { it.equals(tag, ignoreCase = true) }) add(tag) }
         }.toList()
 
         val authorsYaml = formatAuthorsFrontmatter(if (EditedVolumes.citesByEditors(document)) EditedVolumes.editors(document) else document.author)
@@ -746,6 +747,13 @@ object MarkdownExporter {
         }
         sb.appendLine("From: \"[[$exportedSourceFilename]]\"")
         sb.appendLine("Photo: \"[[$exportedCoverFilename]]\"")
+        if (exportedSourceFilename.endsWith(".pdf", true)) sb.appendLine("PDF: \"[[$exportedSourceFilename]]\"")
+        // Read for a course: the lectures it belongs to (see CourseVault); further reading = relevant but not essential.
+        CourseVault.readingFor(document.id)?.let { r ->
+            fun list(key: String, items: List<String>) { if (items.isEmpty()) sb.appendLine("$key: []") else { sb.appendLine("$key:"); items.forEach { sb.appendLine("  - \"$it\"") } } }
+            list("Relevant Lecture(s)", r.relevant)
+            list("Essential for", r.essential)
+        }
         val bib = BibStore.get(document.id)
         // Everything below can be edited here; the app reads the changes back (see FolderSync).
         sb.appendLine("book-title: \"${document.title.replace("\"", "'")}\"")
