@@ -2124,3 +2124,24 @@ html[data-theme="dark"] .inksvg { filter: invert(1); background: transparent; }
 .bcardrest { font-size: 12px; }
 .blist .nvitem { padding: 4px 0; }
 body.tabletapp .btable { font-size: 15px; }
+
+/* Canvases (JSON Canvas boards, course maps, saved graph) */
+.cvwrap { overflow: auto; height: 75vh; border: 1px solid var(--rule, #ccc); background: var(--paper, #fff); touch-action: pan-x pan-y; }
+.cvstage { position: relative; }
+.cvinner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.cvlines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; stroke: var(--ink, #111); color: var(--ink, #111); fill: none; }
+.cvlines text { fill: var(--ink, #111); stroke: none; font-size: 13px; }
+.cvnode { position: absolute; box-sizing: border-box; border: 1px solid var(--ink, #111); background: var(--paper, #fff); padding: 8px 10px; overflow: hidden; touch-action: none; cursor: grab; font-size: 14px; }
+.cvnode.sel { border-width: 2px; padding: 7px 9px; }
+.cvnode.cvgroup { border-style: dashed; background: transparent; }
+.cvgrouplabel { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.cvfile { display: flex; gap: 10px; height: 100%; }
+.cvcover { width: 56px; height: 80px; object-fit: cover; flex: none; border-radius: 0; }
+.cvfiletext { min-width: 0; }
+.cvtitle { font-weight: 600; display: block; }
+.cvsub { font-size: 12px; }
+.cvquote { font-style: italic; font-size: 13px; margin-top: 4px; }
+.cvtext { white-space: pre-wrap; }
+.cvpick { max-height: 50vh; overflow: auto; }
+.cvtools { margin-bottom: 8px; }
+.cvstatus { font-size: 12px; margin-top: 6px; }
