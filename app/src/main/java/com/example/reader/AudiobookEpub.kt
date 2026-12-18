@@ -35,7 +35,7 @@ object AudiobookEpub {
             .put("computer", if (computer == null) JSONObject.NULL else JSONObject().put("name", computer.computer).put("canExport", CompanionStatus.canExport()))
     }
 
-    fun outFile(ctx: Context, doc: DocumentEntity): File =
+    suspend fun outFile(ctx: Context, doc: DocumentEntity): File =
         File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) + " – with audio.epub")
 
     suspend fun export(ctx: Context, doc: DocumentEntity, opts: Options = Options(), progress: (String) -> Unit = {}): Result {
