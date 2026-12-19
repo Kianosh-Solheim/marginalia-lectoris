@@ -212,10 +212,11 @@ def save_export(e):
     write(os.path.join("exports", e["id"] + ".json"), e)
 
 
-def new_export(book, upgrade=True, convert_audio=True, request_id=None):
+def new_export(book, upgrade=True, convert_audio=True, request_id=None, fixed_layout=False):
     """A read-along EPUB of a book on the tablet, built here; when it is ready, this computer asks where it goes."""
     e = {"id": _uuid.uuid4().hex[:12], "uuid": book.get("uuid"), "docId": book.get("id") if "id" in book else book.get("docId"),
-         "title": book.get("title", ""), "upgrade": bool(upgrade), "convertAudio": bool(convert_audio), "request": request_id,
+         "title": book.get("title", ""), "upgrade": bool(upgrade or fixed_layout), "convertAudio": bool(convert_audio),
+         "fixedLayout": bool(fixed_layout), "request": request_id,
          "state": "queued", "frac": 0.0, "msg": "", "created": time.time()}
     save_export(e)
     return e

@@ -115,7 +115,7 @@ class Daemon:
             t = self.tablet()
             if not t:
                 continue
-            body = {"computer": socket.gethostname(), "paused": self.paused, "canExport": True, "jobs": [
+            body = {"computer": socket.gethostname(), "paused": self.paused, "canExport": True, "canExportFixed": True, "jobs": [
                 {"uuid": j.get("uuid"), "title": j.get("title"), "state": j.get("state"), "frac": round(j.get("frac", 0.0), 4),
                  "msg": j.get("msg", ""), "label": store.STATES.get(j.get("state"), j.get("state")), "model": j.get("model")} for j in js]}
             try:
@@ -634,7 +634,7 @@ class Daemon:
                 if r.get("kind") != "export-epub" or r.get("id") in known:
                     continue
                 store.new_export({"uuid": r.get("uuid"), "id": r.get("docId"), "title": r.get("title", "")},
-                                 r.get("upgrade", True), r.get("convertAudio", True), r.get("id"))
+                                 r.get("upgrade", True), r.get("convertAudio", True), r.get("id"), r.get("fixedLayout", False))
                 self.wake_exports.set()
 
     def export_loop(self):
@@ -713,14 +713,21 @@ class Daemon:
                     os.remove(parts[k][0])
                 parts[k][0] = out
         name = " ".join(re.sub(r'[\\/:*?"<>|]+', " ", e.get("title") or "Book").split())[:120] or "Book"
-        out = os.path.join(work, f"{name} – with audio.epub")
-        r = epub_export.build(src, m, [tuple(p) for p in parts], out, upgrade=e.get("upgrade", True),
+        fixed = e.get("fixedLayout", False)
+        out = os.path.join(work, f"{name} – with audio, fixed pages.epub" if fixed else f"{name} – with audio.epub")
+        flowing = os.path.join(work, "flowing.epub") if fixed else out
+        r = epub_export.build(src, m, [tuple(p) for p in parts], flowing, upgrade=fixed or e.get("upgrade", True),
                               progress=lambda msg: self.set_export(e, frac=0.92, msg=msg))
+        pages = 0
+        if fixed:  # Apple Books only reads aloud fixed-layout books
+            pages = epub_export.fixed_layout(flowing, out, lambda msg: self.set_export(e, frac=0.96, msg=msg))
+            os.remove(flowing)
         for p in parts + [[src]]:
             if p[0].startswith(work) and os.path.isfile(p[0]):
                 os.remove(p[0])
         notes = [x for x in ("upgraded to EPUB 3" if r["upgraded"] else "",
-                             f"{r['placed']} of {r['sentences']} sentences marked") if x]
+                             f"{r['placed']} of {r['sentences']} sentences marked",
+                             f"{pages} fixed pages" if pages else "") if x]
         self.set_export(e, "ready", 1.0, "Ready: " + " · ".join(notes) + ".", file=out, size=os.path.getsize(out))
         self.open_window()  # it asks where the EPUB goes
 

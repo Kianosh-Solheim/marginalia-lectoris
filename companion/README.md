@@ -96,11 +96,14 @@ audiobook and the sync inside (EPUB 3 Media Overlays). Apple Books on iPhone, iP
 apps, then read it aloud with each sentence highlighted. The same can be asked from the tablet or the web view
 (**Build on <computer>** in their export dialog); the request reaches the companion within seconds.
 
+- **Fixed pages for Apple Books** (ticked by default): Apple Books only reads aloud fixed-layout books, so the copy
+  is laid out in pages (600 × 800, one media overlay per page). Readest and Thorium read aloud either kind; untick it
+  for a copy whose text flows. Fixed pages need EPUB 3, so they always upgrade an EPUB 2 book.
 - An EPUB 2 book can be upgraded to EPUB 3 (apps only read aloud EPUB 3), keeping its printed page list.
 - Audio Apple Books cannot play (OGG, Opus, FLAC, WAV) can be converted to M4A (AAC) with FFmpeg; the length stays
   the same, so the sync still fits.
 - When it is ready, the companion asks each time: **Send back to the tablet** (into the book's folder) or **Save in
   a folder…** (for AirDrop or iCloud Drive, say).
 
-The builder (`epub_export.py`) is the twin of the tablet's (`ReadAlongEpub.kt`); `tests/epub_export_test.py`
+The builder (`epub_export.py`) is the twin of the tablet's (`ReadAlongEpub.kt`, and `FixedLayoutEpub.kt` for fixed pages); `tests/epub_export_test.py`
 checks it, with EPUBCheck in CI.

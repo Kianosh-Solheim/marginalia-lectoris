@@ -100,4 +100,53 @@ class ReadAlongEpubTest {
         assertTrue(smil, smil.contains("src=\"../audio/02.mp3\" clipBegin=\"1.000s\" clipEnd=\"7.000s\""))
         assertEquals(1, Regex("dcterms:modified").findAll(opf).count()); assertFalse(opf.contains("2020-01-01"))
     }
+
+    @Test
+    fun fixedLayout_laysTheBookOutInPagesWithOneOverlayEach() {
+        val paras = (1..40).map { i -> "Avsnitt $i. " + (1..5).joinToString(" ") { k -> "Setning $i.$k har noen ord i seg." } }
+        val body = paras.mapIndexed { n, p -> "<p>$p</p>" + if ((n + 1) % 10 == 0) """<span epub:type="pagebreak" role="doc-pagebreak" id="pg-${n + 1}" title="${n + 1}"/>""" else "" }.joinToString("")
+        val src = File(dir, "srcl.epub")
+        epub(src, "EPUB/package.opf", mapOf(
+            "EPUB/package.opf" to """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:identifier id="uid">urn:uuid:00000000-1111-2222-3333-444444444444</dc:identifier><dc:title>Test</dc:title><dc:language>nb</dc:language>
+<meta property="dcterms:modified">2020-01-01T00:00:00Z</meta></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="c1"/></spine></package>""",
+            "EPUB/nav.xhtml" to """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Innhold</title></head><body>
+<nav epub:type="toc"><ol><li><a href="text/ch1.xhtml">Kapittel én</a></li></ol></nav>
+<nav epub:type="page-list" hidden=""><ol>${listOf(10, 20, 30, 40).joinToString("") { """<li><a href="text/ch1.xhtml#pg-$it">$it</a></li>""" }}</ol></nav></body></html>""",
+            "EPUB/text/ch1.xhtml" to """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="nb"><head><title>Kapittel</title></head><body>
+<section epub:type="chapter"><h1 id="top">Kapittel én</h1>$body</section></body></html>"""))
+        val sents = (1..40).flatMap { i -> (1..5).map { k -> "Setning $i.$k har noen ord i seg." } }
+        val flow = File(dir, "flow.epub")
+        val r = ReadAlongEpub.build(src, map("text/ch1.xhtml", 1000, *sents.toTypedArray()),
+            listOf(ReadAlongEpub.Audio(audio, 0, 120_000), ReadAlongEpub.Audio(audio, 120_000, 120_000)), ReadAlongEpub.Options(), flow)
+        assertEquals(200, r.placed)
+        val out = File(dir, "fixed.epub")
+        val fx = FixedLayoutEpub.convert(flow, out)
+        assertTrue("pages: ${fx.pages}", fx.pages > 3)
+        val opf = read(out, "EPUB/package.opf")
+        val nav = read(out, "EPUB/nav.xhtml")
+        assertTrue(opf.contains("""property="rendition:layout">pre-paginated<"""))
+        val names = ZipFile(out).use { z -> z.entries().toList().map { it.name } }
+        assertTrue(names.contains("META-INF/com.apple.ibooks.display-options.xml"))
+        val pages = names.filter { Regex("""EPUB/text/ch1(-p\d+)?\.xhtml""").matches(it) }
+        assertEquals(fx.pages, pages.size)
+        var placed = 0
+        for (p in pages) {
+            val page = read(out, p)
+            assertTrue(page.contains("""name="viewport" content="width=600, height=800""""))
+            val ids = Regex("""<text src="[^"#]+#([^"]+)"""").findAll(read(out, p.removeSuffix(".xhtml") + ".smil")).map { it.groupValues[1] }.toList()
+            assertTrue(p, ids.isNotEmpty() && ids.all { page.contains("""id="$it"""") })
+            placed += ids.size
+            for (m in Regex("""href="(text/ch1(?:-p\d+)?\.xhtml)#(pg-\d+)"""").findAll(nav))
+                assertEquals(m.value, m.groupValues[1] == p.removePrefix("EPUB/"), page.contains("""id="${m.groupValues[2]}""""))
+        }
+        assertEquals(200, placed)
+    }
 }

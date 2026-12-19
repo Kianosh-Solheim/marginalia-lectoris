@@ -36,7 +36,8 @@ object ReadAlongExports {
 
 /**
  * Export the EPUB with the audio built in (EPUB 3 Media Overlays), as in the web view: “Upgrade to EPUB 3” and
- * “Convert audio to M4A” when they apply, and “Build on <computer>” when Marginalia Companion is on the Wi-Fi.
+ * “Convert audio to M4A” when they apply, “Fixed pages for Apple Books” (Apple Books only reads aloud fixed-layout
+ * books), and “Build on <computer>” when Marginalia Companion is on the Wi-Fi.
  */
 @Composable
 fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
@@ -45,6 +46,7 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var upgrade by remember { mutableStateOf(true) }
     var convert by remember { mutableStateOf(true) }
+    var fixed by remember { mutableStateOf(true) }
     LaunchedEffect(document.id) {
         runCatching { withContext(Dispatchers.IO) { AudiobookEpub.info(context, document) } }
             .onSuccess { info = it }.onFailure { error = it.message ?: "Could not read the book." }
@@ -63,8 +65,11 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
                 !i.optBoolean("epub") -> Text("Only an EPUB book can get the audio built in.", fontSize = 13.sp)
                 !i.optBoolean("synced") -> Text("Sync the audiobook with the text first.", fontSize = 13.sp)
                 else -> {
-                    if (i.optBoolean("needsUpgrade")) Choice(upgrade, { upgrade = it }, "Upgrade to EPUB 3",
-                        "This book is EPUB ${i.optString("epubVersion").ifBlank { "2" }}. Apps only read aloud EPUB 3, so the copy gets an EPUB 3 table of contents (with the printed page list) and metadata.")
+                    Choice(fixed, { fixed = it }, "Fixed pages for Apple Books",
+                        "Apple Books only reads aloud books with fixed pages, so the copy is laid out in pages like a picture book. Other apps (Readest, Thorium) read aloud either kind; untick this for a copy whose text flows.")
+                    if (i.optBoolean("needsUpgrade")) Choice(upgrade || fixed, { if (!fixed) upgrade = it }, "Upgrade to EPUB 3",
+                        "This book is EPUB ${i.optString("epubVersion").ifBlank { "2" }}. Apps only read aloud EPUB 3, so the copy gets an EPUB 3 table of contents (with the printed page list) and metadata." +
+                            if (fixed) " Fixed pages need it." else "")
                     val unplayable = i.optJSONArray("unplayable")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
                     if (unplayable.isNotEmpty()) Choice(convert, { convert = it }, "Convert audio to M4A",
                         "Apple Books cannot play ${unplayable.joinToString(", ")}. The copy gets the audio as M4A (AAC), the same length, so the sync still fits. This takes a while on the tablet.")
@@ -74,17 +79,18 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
             val ready = info?.let { it.optBoolean("epub") && it.optBoolean("synced") } == true && running == null
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 InkButton(if (running != null) "Close" else "Cancel", onClick = onDismiss)
-                if (computer != null && computer.optBoolean("canExport")) InkButton("Build on ${computer.optString("name")}", enabled = ready, onClick = {
-                    CompanionRequests.exportEpub(document, upgrade, convert)
+                val onPc = computer != null && computer.optBoolean("canExport") && (!fixed || computer.optBoolean("canExportFixed"))
+                if (onPc) InkButton("Build on ${computer!!.optString("name")}", enabled = ready, onClick = {
+                    CompanionRequests.exportEpub(document, upgrade || fixed, convert, fixed)
                     Toast.makeText(context, "Sent to ${computer.optString("name")}: it builds the EPUB and asks there where to put it", Toast.LENGTH_LONG).show()
                     onDismiss()
                 })
-                InkButton(if (computer != null && computer.optBoolean("canExport")) "Build on the tablet" else "Export", filled = true, enabled = ready, onClick = {
+                InkButton(if (onPc) "Build on the tablet" else "Export", filled = true, enabled = ready, onClick = {
                     val id = document.id
                     ReadAlongExports.busy[id] = "Starting…"
                     ReadAlongExports.scope.launch {
                         val r = runCatching {
-                            AudiobookEpub.export(context, document, AudiobookEpub.Options(upgradeToEpub3 = upgrade, convertAudio = convert)) { msg -> ReadAlongExports.scope.launch(Dispatchers.Main) { ReadAlongExports.busy[id] = msg } }
+                            AudiobookEpub.export(context, document, AudiobookEpub.Options(upgradeToEpub3 = upgrade || fixed, convertAudio = convert, fixedLayout = fixed)) { msg -> ReadAlongExports.scope.launch(Dispatchers.Main) { ReadAlongExports.busy[id] = msg } }
                         }
                         withContext(Dispatchers.Main) {
                             ReadAlongExports.busy.remove(id)
@@ -94,6 +100,8 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
                     }
                 })
             }
+            if (computer != null && computer.optBoolean("canExport") && fixed && !computer.optBoolean("canExportFixed"))
+                Text("Marginalia Companion on ${computer.optString("name")} is too old to make fixed pages; update it to build them there.", fontSize = 12.sp, color = Color(0xFF52525B))
             if (computer != null && !computer.optBoolean("canExport")) Text("Marginalia Companion on ${computer.optString("name")} is too old to build EPUBs; update it to build them there.", fontSize = 12.sp, color = Color(0xFF52525B))
         }
     }

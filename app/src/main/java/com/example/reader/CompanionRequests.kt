@@ -14,11 +14,11 @@ object CompanionRequests {
     private val pending = ArrayList<JSONObject>()
     private const val MAX_AGE_MS = 24 * 60 * 60_000L
 
-    fun exportEpub(doc: DocumentEntity, upgradeToEpub3: Boolean, convertAudio: Boolean) = synchronized(pending) {
+    fun exportEpub(doc: DocumentEntity, upgradeToEpub3: Boolean, convertAudio: Boolean, fixedLayout: Boolean = false) = synchronized(pending) {
         pending.removeAll { it.optString("kind") == "export-epub" && it.optLong("docId") == doc.id }
         pending += JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("kind", "export-epub")
             .put("docId", doc.id).put("uuid", doc.uuid).put("title", doc.title)
-            .put("upgrade", upgradeToEpub3).put("convertAudio", convertAudio).put("at", System.currentTimeMillis())
+            .put("upgrade", upgradeToEpub3 || fixedLayout).put("convertAudio", convertAudio).put("fixedLayout", fixedLayout).put("at", System.currentTimeMillis())
     }
 
     /** The requests not yet fetched; each is handed out once. */

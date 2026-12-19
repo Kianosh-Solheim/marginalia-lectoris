@@ -337,7 +337,8 @@ def run():
                       style="Muted.TLabel", wraplength=330, justify="left").pack(anchor="w")
 
     def export_dialog(d):
-        """Offers, when they apply, to upgrade an EPUB 2 book to EPUB 3 and to convert audio Apple Books can't play."""
+        """Offers fixed pages (Apple Books only reads aloud fixed-layout books) and, when they apply, to upgrade an
+        EPUB 2 book to EPUB 3 and to convert audio Apple Books can't play."""
         dlg = tk.Toplevel(root)
         dlg.title("Export read-along EPUB")
         dlg.configure(bg="white")
@@ -355,10 +356,11 @@ def run():
         msg.pack(anchor="w")
         up = tk.BooleanVar(value=True)
         conv = tk.BooleanVar(value=True)
+        fixed = tk.BooleanVar(value=True)
         row = ttk.Frame(fr)
         row.pack(fill="x")
         go = ttk.Button(row, text="Build", style="Fill.TButton", state="disabled",
-                        command=lambda: (store.new_export(d, up.get(), conv.get()), daemon.tell("wake"), dlg.destroy(), render(True)))
+                        command=lambda: (store.new_export(d, up.get() or fixed.get(), conv.get(), None, fixed.get()), daemon.tell("wake"), dlg.destroy(), render(True)))
         go.pack(side="right")
         ttk.Button(row, text="Cancel", command=dlg.destroy).pack(side="right", padx=8)
 
@@ -369,12 +371,20 @@ def run():
             if err:
                 ttk.Label(opts, text=err, foreground="#b91c1c", wraplength=460, justify="left").pack(anchor="w")
                 return
+            ttk.Checkbutton(opts, text="Fixed pages for Apple Books (it only reads aloud books with fixed pages; Readest and Thorium read either kind)",
+                            variable=fixed).pack(anchor="w", pady=3)
             if info.get("needsUpgrade"):
-                ttk.Checkbutton(opts, text=f"Upgrade to EPUB 3 (this book is EPUB {info.get('epubVersion') or '2'}; apps only read aloud EPUB 3)", variable=up).pack(anchor="w", pady=3)
+                cb = ttk.Checkbutton(opts, text=f"Upgrade to EPUB 3 (this book is EPUB {info.get('epubVersion') or '2'}; apps only read aloud EPUB 3; fixed pages need it)", variable=up)
+                cb.pack(anchor="w", pady=3)
+
+                def lock(*_):
+                    if fixed.get():
+                        up.set(True)
+                    cb.configure(state="disabled" if fixed.get() else "normal")
+                fixed.trace_add("write", lock)
+                lock()
             if info.get("unplayable"):
                 ttk.Checkbutton(opts, text=f"Convert audio to M4A (Apple Books cannot play {', '.join(info['unplayable'])})", variable=conv).pack(anchor="w", pady=3)
-            if not info.get("needsUpgrade") and not info.get("unplayable"):
-                ttk.Label(opts, text="The book is EPUB 3 and its audio plays in Apple Books: nothing to convert.", style="Muted.TLabel").pack(anchor="w")
             go.configure(state="normal")
 
         def fetch():

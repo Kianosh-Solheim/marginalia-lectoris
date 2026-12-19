@@ -15,10 +15,14 @@ import java.util.Locale
  * Two choices, offered only when they apply: an EPUB 2 book is upgraded to EPUB 3 (apps only read aloud EPUB 3),
  * and audio Apple Books cannot play (OGG, Opus, FLAC, WAV) is converted to M4A (AAC) on the tablet.
  * The same export can run on the computer instead, in Marginalia Companion ([CompanionRequests]).
+ *
+ * A third choice, “Fixed pages for Apple Books”: Apple Books only reads aloud fixed-layout books, so the copy is laid
+ * out in fixed pages ([FixedLayoutEpub]); it needs EPUB 3, so it upgrades an EPUB 2 book whatever the first choice.
+ * Other read-aloud apps (Readest, Thorium) play both kinds.
  */
 object AudiobookEpub {
-    data class Options(val upgradeToEpub3: Boolean = true, val convertAudio: Boolean = true)
-    data class Result(val file: File, val sentences: Int, val placed: Int, val wholeParagraphs: Int, val upgraded: Boolean, val converted: Int)
+    data class Options(val upgradeToEpub3: Boolean = true, val convertAudio: Boolean = true, val fixedLayout: Boolean = false)
+    data class Result(val file: File, val sentences: Int, val placed: Int, val wholeParagraphs: Int, val upgraded: Boolean, val converted: Int, val pages: Int = 0)
 
     /** What the export dialog needs: whether the choices apply, and whether the computer can do it. */
     suspend fun info(ctx: Context, doc: DocumentEntity): JSONObject {
@@ -32,11 +36,13 @@ object AudiobookEpub {
             .put("epub", isEpub).put("synced", AudiobookSync.map(ctx, doc) != null).put("audio", parts.isNotEmpty())
             .put("epubVersion", version).put("needsUpgrade", isEpub && !ReadAlongEpub.isEpub3(version))
             .put("unplayable", JSONArray(unplayable.map { it.uppercase(Locale.ROOT) }))
-            .put("computer", if (computer == null) JSONObject.NULL else JSONObject().put("name", computer.computer).put("canExport", CompanionStatus.canExport()))
+            .put("computer", if (computer == null) JSONObject.NULL else JSONObject().put("name", computer.computer).put("canExport", CompanionStatus.canExport())
+                .put("canExportFixed", CompanionStatus.canExportFixed()))
     }
 
-    suspend fun outFile(ctx: Context, doc: DocumentEntity): File =
-        File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) + " – with audio.epub")
+    suspend fun outFile(ctx: Context, doc: DocumentEntity, fixedLayout: Boolean = false): File =
+        File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) +
+            if (fixedLayout) " – with audio, fixed pages.epub" else " – with audio.epub")
 
     suspend fun export(ctx: Context, doc: DocumentEntity, opts: Options = Options(), progress: (String) -> Unit = {}): Result {
         val src = File(doc.filePath)
@@ -59,8 +65,16 @@ object AudiobookEpub {
                     ReadAlongEpub.Audio(out, p.startMs, p.durationMs)
                 } else ReadAlongEpub.Audio(p.file, p.startMs, p.durationMs)
             }
-            val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = opts.upgradeToEpub3), outFile(ctx, doc), progress)
-            return Result(r.file, r.sentences, r.placed, r.wholeParagraphs, r.upgraded, converted)
+            val out = outFile(ctx, doc, opts.fixedLayout)
+            if (!opts.fixedLayout) {
+                val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = opts.upgradeToEpub3), out, progress)
+                return Result(r.file, r.sentences, r.placed, r.wholeParagraphs, r.upgraded, converted)
+            }
+            // Fixed pages: the flowing read-along copy first (always EPUB 3), then laid out in pages.
+            val flowing = File(work, "flowing.epub")
+            val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = true), flowing, progress)
+            val fx = FixedLayoutEpub.convert(flowing, out, progress)
+            return Result(fx.file, r.sentences, r.placed, r.wholeParagraphs, r.upgraded, converted, fx.pages)
         } finally { work.deleteRecursively() }
     }
 }
