@@ -740,3 +740,385 @@ def to_m4a(src, dst, progress=lambda frac: None, stop=None):
             out.close()
     os.replace(tmp, dst)
     progress(1.0)
+
+
+# ------------------------------------------------------------------ fixed layout (Apple Books)
+
+FX_WIDTH, FX_HEIGHT, FX_BUDGET, FX_BLOCK, FX_IMAGE = 600, 800, 1350, 60, 700
+FX_WRAPPERS = {"section", "div", "article", "main", "header", "footer", "aside", "body", "hgroup"}
+FX_BLOCKS = BLOCKS - {"body", "html", "thead", "tbody", "tfoot", "tr", "details", "summary", "caption"}
+FX_STYLE = (f"html, body {{ width: {FX_WIDTH}px; height: {FX_HEIGHT}px; margin: 0; padding: 0; overflow: hidden; }} "
+            "body { box-sizing: border-box; padding: 40px 44px; font-size: 19px !important; line-height: 1.45; } "
+            "img, svg, video { max-width: 100%; max-height: 600px; height: auto; } p { orphans: 1; widows: 1; }")
+AUDIO_EXT = {"mp3", "m4a", "m4b", "mp4", "aac", "ogg", "opus", "flac", "wav"}
+
+
+def _join(d, rel):
+    parts = [p for p in d.split("/") if p] if d else []
+    for seg in rel.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+        else:
+            parts.append(seg)
+    return "/".join(parts)
+
+
+def _dir(p):
+    return p.rsplit("/", 1)[0] if "/" in p else ""
+
+
+def clock_ms(v):
+    s = (v or "").strip()
+    try:
+        if s.endswith("ms"):
+            return int(float(s[:-2]))
+        if s.endswith("min"):
+            return int(float(s[:-3]) * 60000)
+        if s.endswith("h"):
+            return int(float(s[:-1]) * 3600000)
+        if s.endswith("s"):
+            return int(float(s[:-1]) * 1000)
+        if ":" in s:
+            p = [float(x) for x in s.split(":")]
+            return int(((p[0] * 3600 + p[1] * 60 + p[2]) if len(p) == 3 else (p[0] * 60 + p[1])) * 1000)
+        return int(float(s) * 1000)
+    except ValueError:
+        return 0
+
+
+def _tlen(n):
+    if n.nodeType == n.TEXT_NODE:
+        return len(n.data.strip())
+    if n.nodeType == n.ELEMENT_NODE:
+        return len(" ".join(_text(n).split()))
+    return 0
+
+
+def _weight(n):
+    if n.nodeType != n.ELEMENT_NODE:
+        return _tlen(n)
+    name = _local(n)
+    imgs = 1 if name in ("img", "svg", "video") else len(_all(n, "img", "svg", "video"))
+    t = _tlen(n)
+    return (t * 2 + 150 if re.match(r"^h[1-6]$", name) else t) + imgs * FX_IMAGE
+
+
+def paginate(body):
+    """The body's contents as pages (lists of nodes), each within FX_BUDGET (as FixedLayoutEpub.paginate on the tablet)."""
+    units = []
+
+    def collect(c):
+        for n in list(c.childNodes):
+            if n.nodeType == n.TEXT_NODE and not n.data.strip():
+                continue
+            if n.nodeType == n.ELEMENT_NODE and _local(n) in FX_WRAPPERS and any(_local(k) in FX_BLOCKS for k in _elements(n)):
+                collect(n)
+            elif n.nodeType in (n.ELEMENT_NODE, n.TEXT_NODE):
+                units.append(n)
+    collect(body)
+    pages, cur, left = [], [], FX_BUDGET
+
+    def new_page():
+        nonlocal cur, left
+        if cur:
+            pages.append(cur)
+        cur, left = [], FX_BUDGET
+    doc = body.ownerDocument
+    for u in units:
+        w = _weight(u) + FX_BLOCK
+        if w <= left:
+            cur.append(u)
+            left -= w
+            continue
+        splittable = (u.nodeType == u.ELEMENT_NODE and not any(_local(k) in FX_BLOCKS for k in _elements(u))
+                      and not _all(u, "img", "svg", "video") and _tlen(u) > 0)
+        if not splittable:
+            new_page()
+            cur.append(u)
+            left -= w
+            if left < 0:
+                new_page()
+            continue
+        if left < FX_BUDGET // 4:
+            new_page()
+        shell = u.cloneNode(False)
+        left -= FX_BLOCK
+        for c in list(u.childNodes):
+            pieces = [c]
+            if c.nodeType == c.TEXT_NODE and len(c.data) > FX_BUDGET // 2:
+                pieces, s, start = [], c.data, 0
+                while start < len(s):
+                    end = min(start + FX_BUDGET // 2, len(s))
+                    if end < len(s):
+                        sp = s.rfind(" ", start, end)
+                        if sp > start:
+                            end = sp + 1
+                    pieces.append(doc.createTextNode(s[start:end]))
+                    start = end
+            for piece in pieces:
+                cw = _tlen(piece)
+                if cw > left and shell.childNodes:
+                    cur.append(shell)
+                    new_page()
+                    shell = u.cloneNode(False)
+                    if shell.hasAttribute("id"):
+                        shell.removeAttribute("id")
+                    left -= FX_BLOCK
+                shell.appendChild(piece)
+                left -= cw
+        if shell.childNodes:
+            cur.append(shell)
+        if left <= 0:
+            new_page()
+    new_page()
+    return pages or [[]]
+
+
+def fixed_layout(src, out, progress=lambda msg: None):
+    """A read-along EPUB 3 (as build() makes it) made fixed-layout for Apple Books (see FixedLayoutEpub.kt). Returns the page count."""
+    with zipfile.ZipFile(src) as z:
+        opf_path = _opf_path(z)
+        opf_dir = _dir(opf_path)
+        opf = _parse(z.read(opf_path))
+        pkg = opf.documentElement
+        if not is_epub3(pkg.getAttribute("version")):
+            raise ValueError("Fixed pages need an EPUB 3 book: export with “Upgrade to EPUB 3”.")
+        manifest, spine, meta = _first(pkg, "manifest"), _first(pkg, "spine"), _first(pkg, "metadata")
+        items = [e for e in _elements(manifest) if _local(e) == "item"]
+        by_id = {i.getAttribute("id"): i for i in items}
+        names = set(z.namelist())
+
+        def path_of(item):
+            return _join(opf_dir, urllib.parse.unquote(item.getAttribute("href").split("#")[0]))
+        ids = set(by_id)
+
+        def free_id(base):
+            i, n = base, 2
+            while i in ids:
+                i = f"{base}-{n}"
+                n += 1
+            ids.add(i)
+            return i
+        changed, removed, page_docs, id_page, pages_of = {}, set(), {}, {}, {}
+        total = 0
+        for ref in [e for e in _elements(spine) if _local(e) == "itemref"]:
+            item = by_id.get(ref.getAttribute("idref"))
+            if item is None or item.getAttribute("media-type") != "application/xhtml+xml":
+                continue
+            path = path_of(item)
+            if path not in names:
+                continue
+            progress(f"Laying out the pages of {path.rsplit('/', 1)[-1]}…")
+            doc = _parse(z.read(path))
+            body = _first(doc, "body")
+            if body is None:
+                continue
+            pages = paginate(body)
+            stem, ext = path.rsplit(".", 1)
+            pnames = [path if i == 0 else f"{stem}-p{i + 1}.{ext}" for i in range(len(pages))]
+            for c in list(body.childNodes):
+                body.removeChild(c)
+            m = {}
+            for i, nodes in enumerate(pages):
+                page = doc.cloneNode(True)
+                pb = _first(page, "body")
+                for n in nodes:
+                    n2 = page.importNode(n, True)
+                    pb.appendChild(n2)
+
+                    def walk(x, name=pnames[i]):
+                        if x.nodeType == x.ELEMENT_NODE:
+                            if x.getAttribute("id"):
+                                m[x.getAttribute("id")] = name
+                            for k in x.childNodes:
+                                walk(k)
+                    walk(n2)
+                head = _first(page, "head")
+                for v in [e for e in _elements(head) if _local(e) == "meta" and e.getAttribute("name") == "viewport"]:
+                    head.removeChild(v)
+                vp = page.createElement("meta")
+                vp.setAttribute("name", "viewport")
+                vp.setAttribute("content", f"width={FX_WIDTH}, height={FX_HEIGHT}")
+                head.insertBefore(vp, head.firstChild)
+                st = page.createElement("style")
+                st.setAttribute("type", "text/css")
+                st.appendChild(page.createTextNode(FX_STYLE))
+                head.appendChild(st)
+                page_docs[pnames[i]] = page
+            id_page[path], pages_of[path] = m, pnames
+            total += len(pages)
+            after_item, after_ref = item, ref
+            for i, name in enumerate(pnames[1:], start=2):
+                pid = free_id(f"{item.getAttribute('id')}-p{i}")
+                it2 = opf.createElement("item")
+                it2.setAttribute("id", pid)
+                it2.setAttribute("href", rel_path(opf_dir, name))
+                it2.setAttribute("media-type", "application/xhtml+xml")
+                props = " ".join(p for p in (item.getAttribute("properties") or "").split() if p != "nav")
+                if props:
+                    it2.setAttribute("properties", props)
+                manifest.insertBefore(it2, after_item.nextSibling)
+                after_item = it2
+                r2 = opf.createElement("itemref")
+                r2.setAttribute("idref", pid)
+                if ref.getAttribute("linear"):
+                    r2.setAttribute("linear", ref.getAttribute("linear"))
+                spine.insertBefore(r2, after_ref.nextSibling)
+                after_ref = r2
+
+        def remap(from_dir, href):
+            if not href or href.startswith("#") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", href):
+                return href
+            f, _, frag = href.partition("#")
+            target = _join(from_dir, urllib.parse.unquote(f))
+            ps = pages_of.get(target)
+            if not ps:
+                return href
+            page = id_page[target].get(frag, ps[0]) if frag else ps[0]
+            return rel_path(from_dir, page) + (f"#{frag}" if frag else "")
+        for p, d in page_docs.items():
+            orig = next(k for k, v in pages_of.items() if p in v)
+            for a in _all(d, "a"):
+                h = a.getAttribute("href")
+                if not h:
+                    continue
+                if h.startswith("#"):
+                    pg = id_page[orig].get(h[1:])
+                    if pg and pg != p:
+                        a.setAttribute("href", rel_path(_dir(p), pg) + h)
+                else:
+                    a.setAttribute("href", remap(_dir(p), h))
+        for item in items:
+            p = path_of(item)
+            if p in page_docs or p not in names:
+                continue
+            t = item.getAttribute("media-type")
+            if t == "application/xhtml+xml":
+                d = _parse(z.read(p))
+                n = 0
+                for a in _all(d, "a"):
+                    h = a.getAttribute("href")
+                    h2 = remap(_dir(p), h) if h else h
+                    if h2 != h:
+                        a.setAttribute("href", h2)
+                        n += 1
+                if n:
+                    changed[p] = _serialize(d, True).encode("utf-8")
+            elif t == "application/x-dtbncx+xml":
+                d = _parse(z.read(p))
+                for c in _all(d, "content"):
+                    if c.getAttribute("src"):
+                        c.setAttribute("src", remap(_dir(p), c.getAttribute("src")))
+                changed[p] = _serialize(d).encode("utf-8")
+
+        for mm in [e for e in _elements(meta) if _local(e) == "meta" and e.getAttribute("property") == "media:duration"]:
+            meta.removeChild(mm)
+
+        def add_meta(prop, text, refines=None):
+            el = opf.createElement("meta")
+            el.setAttribute("property", prop)
+            if refines:
+                el.setAttribute("refines", refines)
+            el.appendChild(opf.createTextNode(text))
+            meta.appendChild(el)
+        all_ms = 0
+        for orig, pnames in pages_of.items():
+            item = next((i for i in items if path_of(i) == orig), None)
+            mo = item.getAttribute("media-overlay") if item is not None else ""
+            mo_item = by_id.get(mo) if mo else None
+            if mo_item is None:
+                continue
+            smil_path = path_of(mo_item)
+            if smil_path not in names:
+                continue
+            smil = _parse(z.read(smil_path))
+            removed.add(smil_path)
+            manifest.removeChild(mo_item)
+            item.removeAttribute("media-overlay")
+            by_page = {}
+            for par in _all(smil, "par"):
+                t = _first(par, "text")
+                if t is None:
+                    continue
+                frag = t.getAttribute("src").partition("#")[2]
+                pg = id_page[orig].get(frag)
+                if pg:
+                    by_page.setdefault(pg, []).append(par)
+            for pg, pars in by_page.items():
+                ps = pg.rsplit(".", 1)[0] + ".smil"
+                sd = _dir(ps)
+                text_rel = rel_path(sd, pg)
+                lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+                         '<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0">',
+                         "<body>", f'<seq id="seq1" epub:textref="{_esc_attr(text_rel)}">']
+                ms = 0
+                for k, par in enumerate(pars):
+                    t, a = _first(par, "text"), _first(par, "audio")
+                    if a is None:
+                        continue
+                    frag = t.getAttribute("src").partition("#")[2]
+                    audio = rel_path(sd, _join(_dir(smil_path), urllib.parse.unquote(a.getAttribute("src"))))
+                    ms += max(0, clock_ms(a.getAttribute("clipEnd")) - clock_ms(a.getAttribute("clipBegin")))
+                    lines.append(f'<par id="par{k + 1}"><text src="{_esc_attr(text_rel)}#{frag}"/><audio src="{audio}" '
+                                 f'clipBegin="{a.getAttribute("clipBegin")}" clipEnd="{a.getAttribute("clipEnd")}"/></par>')
+                lines += ["</seq>", "</body>", "</smil>", ""]
+                changed[ps] = "\n".join(lines).encode("utf-8")
+                sid = free_id("mo-" + re.sub(r"[^A-Za-z0-9_-]", "_", pg.rsplit("/", 1)[-1].rsplit(".", 1)[0]))
+                el = opf.createElement("item")
+                el.setAttribute("id", sid)
+                el.setAttribute("href", rel_path(opf_dir, ps))
+                el.setAttribute("media-type", "application/smil+xml")
+                manifest.appendChild(el)
+                pi = next((i for i in _elements(manifest) if _local(i) == "item" and path_of(i) == pg), None)
+                if pi is not None:
+                    pi.setAttribute("media-overlay", sid)
+                add_meta("media:duration", clock(ms), "#" + sid)
+                all_ms += ms
+        if all_ms:
+            add_meta("media:duration", clock(all_ms))
+        for mm in [e for e in _elements(meta) if _local(e) == "meta" and ((e.getAttribute("property") or "").startswith("rendition:") or e.getAttribute("property") == "dcterms:modified")]:
+            meta.removeChild(mm)
+        add_meta("rendition:layout", "pre-paginated")
+        add_meta("rendition:spread", "none")
+        add_meta("rendition:orientation", "auto")
+        add_meta("dcterms:modified", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        changed["META-INF/com.apple.ibooks.display-options.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<display_options>\n<platform name="*">\n'
+            '<option name="fixed-layout">true</option>\n<option name="open-to-spread">false</option>\n</platform>\n</display_options>\n').encode("utf-8")
+        for p, d in page_docs.items():
+            changed[p] = _serialize(d, True).encode("utf-8")
+        changed[opf_path] = _serialize(opf).encode("utf-8")
+
+        progress("Writing the EPUB…")
+        tmp = os.path.join(os.path.dirname(out) or ".", "." + os.path.basename(out) + ".part")
+        with zipfile.ZipFile(tmp, "w", allowZip64=True) as zo:
+            zo.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+            seen = {"mimetype"}
+            for info in z.infolist():
+                n = info.filename
+                if n in seen or n.endswith("/") or n in removed:
+                    continue
+                seen.add(n)
+                data = changed.pop(n, None)
+                if data is not None:
+                    zo.writestr(n, data, compress_type=zipfile.ZIP_DEFLATED)
+                elif n.rsplit(".", 1)[-1].lower() in AUDIO_EXT:
+                    zi = zipfile.ZipInfo(n, date_time=info.date_time)
+                    zi.compress_type = zipfile.ZIP_STORED
+                    with z.open(info) as fi, zo.open(zi, "w", force_zip64=True) as fo:
+                        while True:
+                            b = fi.read(1 << 20)
+                            if not b:
+                                break
+                            fo.write(b)
+                else:
+                    zo.writestr(n, z.read(n), compress_type=zipfile.ZIP_DEFLATED)
+            for n, data in changed.items():
+                if n not in seen:
+                    seen.add(n)
+                    zo.writestr(n, data, compress_type=zipfile.ZIP_DEFLATED)
+    os.replace(tmp, out)
+    return total

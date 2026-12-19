@@ -52,6 +52,8 @@ object CompanionStatus {
 
     /** Whether the computer's companion is new enough to build read-along EPUBs ([CompanionRequests]). */
     fun canExport(): Boolean = current() != null && raw?.optBoolean("canExport") == true
+    /** Companion 1.7 and later also lay the read-along EPUB out in fixed pages (for Apple Books). */
+    fun canExportFixed(): Boolean = canExport() && raw?.optBoolean("canExportFixed") == true
 
     fun current(): Status? = state.value?.takeIf { System.currentTimeMillis() - it.at < STALE_MS }
     fun activeJobs(): List<Job> = current()?.jobs?.filter { it.active }.orEmpty()

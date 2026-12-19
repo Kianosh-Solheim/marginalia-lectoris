@@ -600,32 +600,47 @@ async function abExportEpub(d) {
   modal((box, close) => {
     const up = h('input', { type: 'checkbox' }); up.checked = true;
     const conv = h('input', { type: 'checkbox' }); conv.checked = true;
-    const opts = () => ({ upgrade: info.needsUpgrade ? up.checked : true, convertAudio: info.unplayable.length ? conv.checked : true });
+    const fx = h('input', { type: 'checkbox' }); fx.checked = true;
+    const opts = () => ({ upgrade: fx.checked || (info.needsUpgrade ? up.checked : true), convertAudio: info.unplayable.length ? conv.checked : true, fixedLayout: fx.checked });
     const choice = (cb, title, note) => h('label', { style: { display: 'flex', gap: '10px', alignItems: 'flex-start', margin: '10px 0', cursor: 'pointer' } }, cb, h('span', null, h('b', null, title), h('br'), h('span', { class: 'muted' }, note)));
     const pc = info.computer;
+    const pcNote = h('p', { class: 'muted' }, pc ? `Marginalia Companion on ${pc.name} is too old to make fixed pages; update it to build them there.` : '');
+    let pcBtn = null, tabBtn = null;
+    // Fixed pages need EPUB 3, and only Companion 1.7 or later makes them.
+    const sync = () => {
+      if (info.needsUpgrade) { up.disabled = fx.checked; if (fx.checked) up.checked = true; }
+      const pcOk = pc && pc.canExport && (!fx.checked || pc.canExportFixed);
+      if (pcBtn) pcBtn.style.display = pcOk ? '' : 'none';
+      if (tabBtn) tabBtn.textContent = pcOk ? 'Build on the tablet' : 'Export';
+      pcNote.style.display = pc && pc.canExport && fx.checked && !pc.canExportFixed ? '' : 'none';
+    };
+    fx.addEventListener('change', sync);
     // (box.append is the DOM's own: a null would show as the text "null", so the rows that don't apply are left out)
     box.append(...[
       h('h2', null, 'Export the EPUB with the audio built in'),
       h('p', null, 'A copy of the EPUB with the audio files and the sync inside (EPUB 3 Media Overlays). Apple Books on iPhone, iPad and Mac, and other read-aloud apps, then read it aloud with each sentence highlighted. Your EPUB is not changed. The copy is as large as the book and the audio together.'),
+      choice(fx, 'Fixed pages for Apple Books', 'Apple Books only reads aloud books with fixed pages, so the copy is laid out in pages like a picture book. Other apps (Readest, Thorium) read aloud either kind; untick this for a copy whose text flows.'),
       info.needsUpgrade ? choice(up, 'Upgrade to EPUB 3', `This book is EPUB ${info.epubVersion || '2'}. Apps only read aloud EPUB 3, so the copy gets an EPUB 3 table of contents (with the printed page list) and metadata. The old table of contents stays for older apps.`) : null,
       info.unplayable.length ? choice(conv, 'Convert audio to M4A', `Apple Books cannot play ${info.unplayable.join(', ')}. The copy gets the audio as M4A (AAC) instead, the same length, so the sync still fits. Your audio files are not changed.`) : null,
+      pcNote,
       pc && !pc.canExport ? h('p', { class: 'muted' }, `Marginalia Companion on ${pc.name} is too old to build EPUBs; update it to build them there.`) : null,
       h('div', { class: 'foot' },
         h('button', { class: 'btn', onclick: close }, 'Cancel'),
-        pc && pc.canExport ? h('button', { class: 'btn', title: 'Faster, and it is saved on the computer (where AirDrop or iCloud Drive reach your Apple devices) or sent back here: the computer asks which', onclick: async () => {
+        pcBtn = pc && pc.canExport ? h('button', { class: 'btn', title: 'Faster, and it is saved on the computer (where AirDrop or iCloud Drive reach your Apple devices) or sent back here: the computer asks which', onclick: async () => {
           close();
           try { const r = await api(`doc/${d.id}/audiobook/export-epub/computer`, { method: 'POST', json: opts() }); toast(`Sent to ${r.computer}: it builds the EPUB and asks there where to put it`, 6000); } catch (e) { fail(e); }
         } }, `Build on ${pc.name}`) : null,
-        h('button', { class: 'btn fill', onclick: async () => {
+        tabBtn = h('button', { class: 'btn fill', onclick: async () => {
           close();
           toast((info.unplayable.length && conv.checked ? 'Converting the audio and building the EPUB on the tablet… (this can take a while)' : 'Building the EPUB on the tablet… (large audiobooks take a minute or two)'), 0);
           try {
             const r = await api(`doc/${d.id}/audiobook/export-epub`, { method: 'POST', json: opts(), timeout: 7200000 });
-            const notes = [r.upgraded ? 'upgraded to EPUB 3' : '', r.converted ? `${r.converted} audio file${r.converted > 1 ? 's' : ''} converted to M4A` : ''].filter(Boolean).join(' · ');
+            const notes = [r.upgraded ? 'upgraded to EPUB 3' : '', r.converted ? `${r.converted} audio file${r.converted > 1 ? 's' : ''} converted to M4A` : '', r.pages ? `${r.pages} fixed pages` : ''].filter(Boolean).join(' · ');
             toast(`Saved in the book’s folder: ${r.name} (${fmtSize(r.size)}) · ${r.placed} of ${r.sentences} sentences marked${notes ? ' · ' + notes : ''}`, 6000);
             download(`doc/${d.id}/files?rel=${encodeURIComponent(r.name)}&download=1`, 'Downloading…');
           } catch (e) { fail(e); }
         } }, pc && pc.canExport ? 'Build on the tablet' : 'Export'))
     ].filter(Boolean));
+    sync();
   });
 }

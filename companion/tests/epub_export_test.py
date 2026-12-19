@@ -4,7 +4,7 @@ across page markers and italics, the fallback to the paragraph, an EPUB 2 book u
 list, and an EPUB 3 book with its audio in two files. With EPUBCHECK set to epubcheck.jar, the books built are
 also checked against the EPUB rules. Run: python3 companion/tests/epub_export_test.py
 """
-import os, subprocess, sys, tempfile, zipfile
+import os, re, subprocess, sys, tempfile, zipfile
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(here))
 import epub_export as ee  # noqa: E402
@@ -106,9 +106,46 @@ with zipfile.ZipFile(out3) as z:
     assert 'src="../audio/02.mp3" clipBegin="1.000s" clipEnd="7.000s"' in smil, smil
     assert opf.count('property="dcterms:modified"') == 1 and "2020-01-01" not in opf
 
+# Fixed pages for Apple Books (it only reads aloud fixed-layout books): a longer chapter laid out in pages.
+paras = [f"Avsnitt {i}. " + " ".join(f"Setning {i}.{k} har noen ord i seg." for k in range(1, 6)) for i in range(1, 41)]
+body = "".join(f"<p>{p}</p>" + (f'<span epub:type="pagebreak" role="doc-pagebreak" id="pg-{i}" title="{i}"/>' if i % 10 == 0 else "")
+               for i, p in enumerate(paras, start=1))
+chl = ch3.replace(ch3[ch3.index("<section"):ch3.index("</body>")], f'<section epub:type="chapter"><h1 id="top">Kapittel én</h1>{body}</section>')
+navl = nav3.replace('<li><a href="text/ch1.xhtml#pdfpage-12">12</a></li>', "".join(f'<li><a href="text/ch1.xhtml#pg-{i}">{i}</a></li>' for i in (10, 20, 30, 40)))
+srcl = os.path.join(tmp, "srcl.epub")
+epub(srcl, "EPUB/package.opf", {"EPUB/package.opf": opf3, "EPUB/nav.xhtml": navl, "EPUB/text/ch1.xhtml": chl})
+sents = [f"Setning {i}.{k} har noen ord i seg." for i in range(1, 41) for k in range(1, 6)]
+ml = {"kind": "epub", "sentences": [{"t": i * 1000, "x": x.strip(), "l": {"h": "text/ch1.xhtml"}} for i, x in enumerate(sents)]}
+flow = os.path.join(tmp, "flow.epub")
+rl = ee.build(srcl, ml, [(audio, 0, 120000), (audio, 120000, 120000)], flow)
+assert rl["placed"] == len(sents) == 200, rl
+outf = os.path.join(tmp, "fixed.epub")
+pages = ee.fixed_layout(flow, outf)
+assert pages > 3, pages
+with zipfile.ZipFile(outf) as z:
+    names = z.namelist()
+    opf = z.read("EPUB/package.opf").decode()
+    nav = z.read("EPUB/nav.xhtml").decode()
+    assert 'property="rendition:layout">pre-paginated<' in opf and "META-INF/com.apple.ibooks.display-options.xml" in names
+    xs = [n for n in names if re.match(r"EPUB/text/ch1(-p\d+)?\.xhtml$", n)]
+    assert len(xs) == pages and opf.count("<itemref") == pages, (xs, pages)
+    placed = 0
+    for x in xs:
+        page = z.read(x).decode()
+        assert 'name="viewport" content="width=600, height=800"' in page
+        smil = z.read(x[:-6] + ".smil").decode()
+        ids = re.findall(r'<text src="[^"#]+#([^"]+)"', smil)
+        assert ids and all(f'id="{i}"' in page for i in ids), x
+        assert f'href="{x[5:]}"' in opf and 'media-overlay="' in opf
+        placed += len(ids)
+        for m_ in re.finditer(r'href="(text/ch1(?:-p\d+)?\.xhtml)#(pg-\d+)"', nav):
+            assert (m_.group(1) == x[5:]) == (f'id="{m_.group(2)}"' in page), m_.group(0)
+    assert placed == 200
+    assert opf.count('property="media:duration"') == pages + 1
+
 jar = os.environ.get("EPUBCHECK")
 if jar:
-    for f in (out2, out3):
+    for f in (out2, out3, outf):
         res = subprocess.run(["java", "-jar", jar, f], capture_output=True, text=True)
         print(res.stdout[-600:], res.stderr[-1500:])
         assert res.returncode == 0, f"epubcheck failed for {os.path.basename(f)}"

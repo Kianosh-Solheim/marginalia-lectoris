@@ -1493,15 +1493,18 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
             rest == listOf("export-epub") && m == "GET" -> HttpResponse.json(withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.info(context, doc) }.toString())
             rest == listOf("export-epub") && m == "POST" -> {
                 val b = req.bodyText().takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: JSONObject()
-                val opts = com.example.reader.AudiobookEpub.Options(upgradeToEpub3 = b.optBoolean("upgrade", true), convertAudio = b.optBoolean("convertAudio", true))
+                val opts = com.example.reader.AudiobookEpub.Options(upgradeToEpub3 = b.optBoolean("upgrade", true), convertAudio = b.optBoolean("convertAudio", true),
+                    fixedLayout = b.optBoolean("fixedLayout", false))
                 val r = withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.export(context, doc, opts) }
                 HttpResponse.json(JSONObject().put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed)
-                    .put("wholeParagraphs", r.wholeParagraphs).put("upgraded", r.upgraded).put("converted", r.converted).toString())
+                    .put("wholeParagraphs", r.wholeParagraphs).put("upgraded", r.upgraded).put("converted", r.converted).put("pages", r.pages).toString())
             }
             rest == listOf("export-epub", "computer") && m == "POST" -> {
                 require(com.example.reader.CompanionStatus.canExport()) { "Marginalia Companion is not on this Wi-Fi, or is too old to build EPUBs. Update it, or build the EPUB here." }
                 val b = req.bodyText().takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: JSONObject()
-                com.example.reader.CompanionRequests.exportEpub(doc, b.optBoolean("upgrade", true), b.optBoolean("convertAudio", true))
+                val fixed = b.optBoolean("fixedLayout", false)
+                require(!fixed || com.example.reader.CompanionStatus.canExportFixed()) { "Marginalia Companion is too old to make fixed pages. Update it, or build the EPUB here." }
+                com.example.reader.CompanionRequests.exportEpub(doc, b.optBoolean("upgrade", true), b.optBoolean("convertAudio", true), fixed)
                 HttpResponse.json(JSONObject().put("ok", true).put("computer", com.example.reader.CompanionStatus.current()?.computer ?: "the computer").toString())
             }
             // The book's EPUB as it is, for the computer to build the read-along copy from.
