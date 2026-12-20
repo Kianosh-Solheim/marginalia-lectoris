@@ -152,6 +152,11 @@
         </service>
 
         <service
+            android:name=".reader.ReadAlongExportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".reader.TranscribeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

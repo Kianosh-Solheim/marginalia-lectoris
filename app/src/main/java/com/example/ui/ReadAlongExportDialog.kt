@@ -56,6 +56,7 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
         runCatching { withContext(Dispatchers.IO) { AudiobookEpub.info(context, document) } }
             .onSuccess { info = it }.onFailure { error = it.message ?: "Could not read the book." }
     }
+    AskNotificationPermission()
     val running = ReadAlongExports.busy[document.id]
     Dialog(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().background(Color.White).border(1.dp, Color.Black).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -93,10 +94,15 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
                 InkButton(if (onPc) "Build on the tablet" else "Export", filled = true, enabled = ready, onClick = {
                     val id = document.id
                     ReadAlongExports.busy[id] = "Starting…"
+                    val key = "doc-$id"
+                    com.example.reader.ReadAlongNotify.start(context, key, document.title)
                     ReadAlongExports.scope.launch {
                         val r = runCatching {
-                            AudiobookEpub.export(context, document, AudiobookEpub.Options(upgradeToEpub3 = upgrade || fixed, convertAudio = convert, fixedLayout = fixed)) { msg -> ReadAlongExports.scope.launch(Dispatchers.Main) { ReadAlongExports.busy[id] = msg } }
+                            AudiobookEpub.export(context, document, AudiobookEpub.Options(upgradeToEpub3 = upgrade || fixed, convertAudio = convert, fixedLayout = fixed),
+                                progress = { msg -> com.example.reader.ReadAlongNotify.update(context, key, msg); ReadAlongExports.scope.launch(Dispatchers.Main) { ReadAlongExports.busy[id] = msg } },
+                                frac = { f -> com.example.reader.ReadAlongNotify.update(context, key, frac = f) })
                         }
+                        com.example.reader.ReadAlongNotify.finish(context, key, r.getOrNull()?.file, r.exceptionOrNull()?.let { it.message ?: "The export failed." })
                         withContext(Dispatchers.Main) {
                             ReadAlongExports.busy.remove(id)
                             r.onSuccess { Toast.makeText(context, "Saved in the book’s folder: ${it.file.name}", Toast.LENGTH_LONG).show() }

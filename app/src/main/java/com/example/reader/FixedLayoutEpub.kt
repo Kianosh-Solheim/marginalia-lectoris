@@ -54,7 +54,7 @@ object FixedLayoutEpub {
     private fun decode(s: String) = runCatching { java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)
 
     /** [src]: a read-along EPUB 3 (as [ReadAlongEpub] makes it); [out]: the fixed-layout copy. */
-    fun convert(src: File, out: File, progress: (String) -> Unit = {}): Result {
+    fun convert(src: File, out: File, progress: (String) -> Unit = {}, frac: (Double) -> Unit = {}): Result {
         ZipFile(src).use { zip ->
             val container = zip.getInputStream(zip.getEntry("META-INF/container.xml")).readBytes().toString(Charsets.UTF_8)
             val opfPath = Regex("full-path\\s*=\\s*\"([^\"]+)\"").find(container)!!.groupValues[1]
@@ -79,7 +79,9 @@ object FixedLayoutEpub {
             var total = 0
 
             // 1. Every document in the reading order, cut into pages.
-            for (ref in spine.select("itemref").toList()) {
+            val refs = spine.select("itemref").toList()
+            for ((ri, ref) in refs.withIndex()) {
+                frac(0.5 * ri / refs.size)   // laying out: the first half; writing (mostly the audio): the rest
                 val item = byId[ref.attr("idref")] ?: continue
                 if (item.attr("media-type") != "application/xhtml+xml") continue
                 val path = pathOf(item)
@@ -227,8 +229,10 @@ object FixedLayoutEpub {
                 zo.putNextEntry(ZipEntry("mimetype").apply { method = ZipEntry.STORED; size = mt.size.toLong(); compressedSize = mt.size.toLong(); crc = CRC32().apply { update(mt) }.value })
                 zo.write(mt); zo.closeEntry()
                 val seen = HashSet<String>()
+                val totalBytes = zip.entries().asSequence().sumOf { it.size.coerceAtLeast(0) }.coerceAtLeast(1); var written = 0L
                 for (e in zip.entries()) {
                     if (e.name == "mimetype" || e.isDirectory || e.name in removed || !seen.add(e.name)) continue
+                    written += e.size.coerceAtLeast(0); frac(0.5 + 0.5 * written / totalBytes)
                     val repl = changed.remove(e.name)
                     val audio = repl == null && e.name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("mp3", "m4a", "m4b", "mp4", "aac", "ogg", "opus", "flac", "wav")
                     zo.setLevel(if (audio) Deflater.NO_COMPRESSION else Deflater.DEFAULT_COMPRESSION)

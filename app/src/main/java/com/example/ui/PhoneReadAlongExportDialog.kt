@@ -69,6 +69,7 @@ fun PhoneReadAlongExportDialog(uuid: String, title: String, local: DocumentEntit
             .onSuccess { tabletInfo = it }
             .onFailure { tabletNote = if (it is TabletLink.HttpError) (it.message ?: "The tablet could not export it.") else "The tablet is out of reach, so it and the computer can’t build it now." }
     }
+    AskNotificationPermission()
     val running = PhoneReadAlongExports.busy[uuid]
     val made = PhoneReadAlongExports.made[uuid]?.takeIf { it.isFile }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/epub+zip")) { uri ->
@@ -135,7 +136,7 @@ fun PhoneReadAlongExportDialog(uuid: String, title: String, local: DocumentEntit
                     if (tabletOk) InkButton("Build on the tablet, copy here", filled = !hereOk, minHeight = 48.dp, modifier = Modifier.fillMaxWidth(), onClick = {
                         val o = opts()
                         val dest = if (local != null) null else File(context.cacheDir, "exports").apply { mkdirs() }
-                        startExport(context, uuid) { progress ->
+                        startExport(context, uuid, title) { progress, _ ->
                             val out = local?.let { AudiobookEpub.outFile(context, it, fixed) }
                                 ?: File(dest, MarkdownExporter.sanitizeFilename(title).ifBlank { "Book" }.take(120) + if (fixed) " – with audio, fixed pages.epub" else " – with audio.epub")
                             val part = File(out.parentFile, ".${out.name}.part")
@@ -146,7 +147,7 @@ fun PhoneReadAlongExportDialog(uuid: String, title: String, local: DocumentEntit
                     })
                     if (hereOk && local != null) InkButton("Build on this phone", filled = true, minHeight = 48.dp, modifier = Modifier.fillMaxWidth(), onClick = {
                         val o = AudiobookEpub.Options(upgradeToEpub3 = upgrade || fixed, convertAudio = convert, fixedLayout = fixed)
-                        startExport(context, uuid) { progress -> AudiobookEpub.export(context, local, o, progress).file }
+                        startExport(context, uuid, title) { progress, frac -> AudiobookEpub.export(context, local, o, progress, frac).file }
                     })
                 }
                 InkButton(if (running != null || made != null) "Close" else "Cancel", quiet = true, minHeight = 48.dp, modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
@@ -156,10 +157,22 @@ fun PhoneReadAlongExportDialog(uuid: String, title: String, local: DocumentEntit
     }
 }
 
-private fun startExport(context: Context, uuid: String, work: suspend ((String) -> Unit) -> File) {
+/** Runs [work] with a progress notification; [work] gets a message callback and a 0..1 callback. */
+private fun startExport(context: Context, uuid: String, title: String, work: suspend ((String) -> Unit, (Float) -> Unit) -> File) {
     PhoneReadAlongExports.busy[uuid] = "Starting…"
+    val key = "phone-$uuid"
+    com.example.reader.ReadAlongNotify.start(context, key, title)
     PhoneReadAlongExports.scope.launch {
-        val r = runCatching { work { msg -> PhoneReadAlongExports.scope.launch(Dispatchers.Main) { if (PhoneReadAlongExports.busy.containsKey(uuid)) PhoneReadAlongExports.busy[uuid] = msg } } }
+        val r = runCatching {
+            work({ msg ->
+                // "… 12.3 MB of 40.1 MB": a measure for the bar; otherwise it moves without one.
+                val m = Regex("([0-9.]+) MB of ([0-9.]+) MB").find(msg)
+                val f = m?.let { (it.groupValues[1].toFloatOrNull() ?: 0f) / (it.groupValues[2].toFloatOrNull() ?: 0f).coerceAtLeast(0.001f) }
+                if (m != null) com.example.reader.ReadAlongNotify.update(context, key, msg, f) else com.example.reader.ReadAlongNotify.update(context, key, msg)
+                PhoneReadAlongExports.scope.launch(Dispatchers.Main) { if (PhoneReadAlongExports.busy.containsKey(uuid)) PhoneReadAlongExports.busy[uuid] = msg }
+            }, { f -> com.example.reader.ReadAlongNotify.update(context, key, frac = f) })
+        }
+        com.example.reader.ReadAlongNotify.finish(context, key, r.getOrNull(), r.exceptionOrNull()?.let { it.message ?: "The export failed." })
         withContext(Dispatchers.Main) {
             PhoneReadAlongExports.busy.remove(uuid)
             r.onSuccess { PhoneReadAlongExports.made[uuid] = it; Toast.makeText(context, "The EPUB with audio is ready: ${it.name}", Toast.LENGTH_LONG).show() }
@@ -179,6 +192,18 @@ private fun share(context: Context, f: File) {
         }
         context.startActivity(Intent.createChooser(send, "Send the EPUB with audio").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure { Toast.makeText(context, "Could not share it: ${it.message}", Toast.LENGTH_LONG).show() }
+}
+
+/** Asks once, on Android 13 and later, to show notifications: the export's progress bar is one. */
+@Composable
+fun AskNotificationPermission() {
+    if (android.os.Build.VERSION.SDK_INT < 33) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            runCatching { launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+    }
 }
 
 @Composable
