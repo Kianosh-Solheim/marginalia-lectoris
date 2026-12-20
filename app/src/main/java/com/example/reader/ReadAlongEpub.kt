@@ -71,7 +71,7 @@ object ReadAlongEpub {
 
     private fun isPageMarker(e: Element) = e.attr("epub:type").split(' ').contains("pagebreak") || e.attr("role").split(' ').contains("doc-pagebreak")
 
-    fun build(src: File, map: JSONObject, parts: List<Audio>, opts: Options, out: File, progress: (String) -> Unit = {}): Result {
+    fun build(src: File, map: JSONObject, parts: List<Audio>, opts: Options, out: File, progress: (String) -> Unit = {}, frac: (Double) -> Unit = {}): Result {
         require(map.optString("kind") == "epub") { "The sync map was made for another file. Sync again." }
         require(parts.isNotEmpty()) { "The audiobook has no files." }
         val sents = map.optJSONArray("sentences") ?: throw IllegalArgumentException("The sync map is empty.")
@@ -114,7 +114,9 @@ object ReadAlongEpub {
             val docs = HashMap<String, Document>()              // content documents changed (kept parsed for the upgrade)
             val smils = ArrayList<Triple<String, String, Long>>()  // (zip path, manifest id, duration)
             var placed = 0; var counter = 0; var wholeParagraphs = 0
+            var chapter = 0
             for ((name, list) in byFile) {
+                frac(0.3 * chapter++ / byFile.size)   // the text: the first 30 %; copying the audio in: the rest
                 val item = items.firstOrNull { it.attr("href").substringBefore('#').substringAfterLast('/').let { h -> h == name || java.net.URLDecoder.decode(h, "UTF-8") == name } } ?: continue
                 val path = itemPath(item)
                 val entry = zip.getEntry(path) ?: continue
@@ -245,9 +247,16 @@ object ReadAlongEpub {
                 }
                 for ((name, bytes) in changed) { if (!seen.add(name)) continue; zo.putNextEntry(ZipEntry(name)); zo.write(bytes); zo.closeEntry() }
                 zo.setLevel(Deflater.NO_COMPRESSION)
+                val audioBytes = parts.sumOf { it.file.length() }.coerceAtLeast(1); var copied = 0L
                 parts.forEachIndexed { i, p ->
                     progress("Adding the audio ${i + 1} of ${parts.size}…")
-                    zo.putNextEntry(ZipEntry(full(audioNames[i]))); p.file.inputStream().use { it.copyTo(zo, 1 shl 16) }; zo.closeEntry()
+                    zo.putNextEntry(ZipEntry(full(audioNames[i])))
+                    p.file.inputStream().use { inp ->
+                        val buf = ByteArray(1 shl 16); var lastShown = 0L
+                        while (true) { val n = inp.read(buf); if (n < 0) break; zo.write(buf, 0, n); copied += n
+                            if (copied - lastShown > 4_000_000) { lastShown = copied; frac(0.3 + 0.7 * copied / audioBytes) } }
+                    }
+                    zo.closeEntry()
                 }
             }
             if (out.exists()) out.delete()

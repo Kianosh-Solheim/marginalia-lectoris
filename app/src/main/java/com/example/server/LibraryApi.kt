@@ -1495,7 +1495,15 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 val b = req.bodyText().takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: JSONObject()
                 val opts = com.example.reader.AudiobookEpub.Options(upgradeToEpub3 = b.optBoolean("upgrade", true), convertAudio = b.optBoolean("convertAudio", true),
                     fixedLayout = b.optBoolean("fixedLayout", false))
-                val r = withContext(Dispatchers.IO) { com.example.reader.AudiobookEpub.export(context, doc, opts) }
+                val key = "doc-${doc.id}"
+                com.example.reader.ReadAlongNotify.start(context, key, doc.title)
+                val r = try {
+                    withContext(Dispatchers.IO) {
+                        com.example.reader.AudiobookEpub.export(context, doc, opts,
+                            progress = { msg -> com.example.reader.ReadAlongNotify.update(context, key, msg) },
+                            frac = { f -> com.example.reader.ReadAlongNotify.update(context, key, frac = f) })
+                    }.also { com.example.reader.ReadAlongNotify.finish(context, key, it.file) }
+                } catch (e: Exception) { com.example.reader.ReadAlongNotify.finish(context, key, null, e.message ?: "The export failed."); throw e }
                 HttpResponse.json(JSONObject().put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed)
                     .put("wholeParagraphs", r.wholeParagraphs).put("upgraded", r.upgraded).put("converted", r.converted).put("pages", r.pages).toString())
             }

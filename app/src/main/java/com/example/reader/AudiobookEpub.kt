@@ -44,7 +44,8 @@ object AudiobookEpub {
         File(ItemFiles.folderOf(ctx, doc), MarkdownExporter.sanitizeFilename(doc.title).ifBlank { "Book" }.take(120) +
             if (fixedLayout) " – with audio, fixed pages.epub" else " – with audio.epub")
 
-    suspend fun export(ctx: Context, doc: DocumentEntity, opts: Options = Options(), progress: (String) -> Unit = {}): Result {
+    /** [frac]: how far along, 0..1, for a progress bar (the notification). */
+    suspend fun export(ctx: Context, doc: DocumentEntity, opts: Options = Options(), progress: (String) -> Unit = {}, frac: (Float) -> Unit = {}): Result {
         val src = File(doc.filePath)
         require(src.extension.equals("epub", true)) { "Only an EPUB book can get the audio built in (this one is ${src.extension.uppercase(Locale.ROOT)})." }
         val mapFile = AudiobookSync.map(ctx, doc) ?: throw IllegalArgumentException("Sync the audiobook with the text first.")
@@ -56,24 +57,30 @@ object AudiobookEpub {
         val work = File(ctx.cacheDir, "read-along-${doc.id}").apply { deleteRecursively(); mkdirs() }
         try {
             var converted = 0
+            // The stages' shares of the bar: converting the audio (when any), building, laying out fixed pages.
+            val toConvert = if (opts.convertAudio) parts.count { it.file.extension.lowercase(Locale.ROOT) !in ReadAlongEpub.PLAYABLE_AUDIO } else 0
+            val convShare = if (toConvert > 0) 0.6 else 0.0
+            val fxShare = if (opts.fixedLayout) (1 - convShare) * 0.5 else 0.0
+            val buildShare = 1 - convShare - fxShare
             val audio = parts.mapIndexed { i, p ->
                 val ext = p.file.extension.lowercase(Locale.ROOT)
                 if (opts.convertAudio && ext !in ReadAlongEpub.PLAYABLE_AUDIO) {
                     val out = File(work, "%02d.m4a".format(i + 1))
-                    AudioToM4a.convert(p.file, out) { frac -> progress("Converting the audio ${i + 1} of ${parts.size} to M4A: ${(frac * 100).toInt()}%") }
+                    val k = converted
+                    AudioToM4a.convert(p.file, out) { f -> progress("Converting the audio ${i + 1} of ${parts.size} to M4A: ${(f * 100).toInt()}%"); frac(((k + f) / toConvert * convShare).toFloat()) }
                     converted++
                     ReadAlongEpub.Audio(out, p.startMs, p.durationMs)
                 } else ReadAlongEpub.Audio(p.file, p.startMs, p.durationMs)
             }
             val out = outFile(ctx, doc, opts.fixedLayout)
             if (!opts.fixedLayout) {
-                val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = opts.upgradeToEpub3), out, progress)
+                val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = opts.upgradeToEpub3), out, progress) { f -> frac((convShare + f * buildShare).toFloat()) }
                 return Result(r.file, r.sentences, r.placed, r.wholeParagraphs, r.upgraded, converted)
             }
             // Fixed pages: the flowing read-along copy first (always EPUB 3), then laid out in pages.
             val flowing = File(work, "flowing.epub")
-            val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = true), flowing, progress)
-            val fx = FixedLayoutEpub.convert(flowing, out, progress)
+            val r = ReadAlongEpub.build(src, map, audio, ReadAlongEpub.Options(upgradeToEpub3 = true), flowing, progress) { f -> frac((convShare + f * buildShare).toFloat()) }
+            val fx = FixedLayoutEpub.convert(flowing, out, progress) { f -> frac((convShare + buildShare + f * fxShare).toFloat()) }
             return Result(fx.file, r.sentences, r.placed, r.wholeParagraphs, r.upgraded, converted, fx.pages)
         } finally { work.deleteRecursively() }
     }
