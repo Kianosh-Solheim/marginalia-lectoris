@@ -23,14 +23,14 @@ internal object LanHttp {
         override fun close() { runCatching { socket.close() } }
     }
 
-    fun request(base: String, path: String, method: String, key: String?, body: ByteArray?, connectTimeoutMs: Int): Response {
+    fun request(base: String, path: String, method: String, key: String?, body: ByteArray?, connectTimeoutMs: Int, readTimeoutMs: Int = 60_000): Response {
         val u = URL(base.trimEnd('/') + path)
         require(u.protocol == "http") { "Only the tablet's local address (http) is used here." }
         val port = if (u.port > 0) u.port else 80
         val socket = Socket()
         try {
             socket.connect(InetSocketAddress(u.host, port), connectTimeoutMs)
-            socket.soTimeout = 60_000
+            socket.soTimeout = readTimeoutMs
             val target = (u.path.ifEmpty { "/" }) + (u.query?.let { "?$it" } ?: "")
             val head = StringBuilder()
                 .append(method).append(' ').append(target).append(" HTTP/1.1\r\n")

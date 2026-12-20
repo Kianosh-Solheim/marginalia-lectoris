@@ -467,6 +467,26 @@ def build(src, sync_map, parts, out, upgrade=True, progress=lambda msg: None):
         if do_upgrade:
             progress("Upgrading the book to EPUB 3…")
             _upgrade(z, opf, opf_path, docs, changed, sync_map.get("language") or "", free_id)
+        elif is_epub3(version):
+            # Printed pages marked in the text but not listed: the list added, so reading apps show those numbers.
+            nav_item = next((i for i in _elements(manifest) if _local(i) == "item" and "nav" in (i.getAttribute("properties") or "").split()), None)
+            if nav_item is not None:
+                nav_path = _join(opf_dir, urllib.parse.unquote(nav_item.getAttribute("href").split("#")[0]))
+
+                def get(p):
+                    if p not in docs and p in z.namelist():
+                        try:
+                            docs[p] = _parse(z.read(p))
+                        except Exception:
+                            return None
+                    return docs.get(p)
+                nav = get(nav_path)
+                body = _first(nav, "body") if nav is not None else None
+                if body is not None and not any("page-list" in (n.getAttribute("epub:type") or "").split() or n.getAttribute("role") == "doc-pagelist" for n in _all(nav, "nav")):
+                    pl = _page_list_from_markers(opf, opf_dir, nav_path.rsplit("/", 1)[0] if "/" in nav_path else "", get)
+                    if pl:
+                        frag = _parse(f'<x xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">{pl}</x>').documentElement
+                        body.appendChild(nav.importNode(_first(frag, "nav"), True))
         meta = _first(pkg, "metadata")
         if meta is not None:
             for m in [e for e in _elements(meta) if _local(e) == "meta" and (e.getAttribute("property") or "").startswith("media:")]:
@@ -680,6 +700,10 @@ def _upgrade(z, opf, opf_path, docs, changed, language, free_id):
             if src:
                 out.append(f'<li><a href="{_esc_attr(src)}">{_esc(label)}</a></li>')
         out.append("</ol></nav>")
+    else:
+        pl = _page_list_from_markers(opf, opf_dir, nav_dir, docs.get)
+        if pl:
+            out.append(pl)
     out += ["</body>", "</html>", ""]
     changed[nav_path] = "\n".join(out).encode("utf-8")
     # The NCX names the book by the package's identifier.
@@ -696,6 +720,47 @@ def _upgrade(z, opf, opf_path, docs, changed, language, free_id):
     el.setAttribute("media-type", "application/xhtml+xml")
     el.setAttribute("properties", "nav")
     manifest.appendChild(el)
+
+
+def clean_label(s):
+    """"Side 12", "Page 12", "p. 12", "s. 12" → "12" (as EpubPageMarks.cleanLabel on the tablet)."""
+    return re.sub(r"^(?:side|page|pg\.?|s\.|p\.)\s*", "", s.strip(), flags=re.I).strip()
+
+
+def _page_list_from_markers(opf, opf_dir, nav_dir, get_doc):
+    """A nav page-list from the printed-page markers in the text, in reading order (as pageListFromMarkers on the
+    tablet): without a list, Apple Books and other apps number the pages themselves. A marker without an id gets one."""
+    pkg = opf.documentElement
+    manifest, spine = _first(pkg, "manifest"), _first(pkg, "spine")
+    if manifest is None or spine is None:
+        return None
+    items = {i.getAttribute("id"): i for i in _elements(manifest) if _local(i) == "item"}
+    lines, n = [], 0
+    for ref in [e for e in _elements(spine) if _local(e) == "itemref"]:
+        item = items.get(ref.getAttribute("idref"))
+        if item is None or item.getAttribute("media-type") != "application/xhtml+xml":
+            continue
+        path = _join(opf_dir, urllib.parse.unquote(item.getAttribute("href").split("#")[0]))
+        d = get_doc(path)
+        if d is None:
+            continue
+        every = d.getElementsByTagName("*")
+        ids = {e.getAttribute("id") for e in every if e.getAttribute("id")}
+        for m in [e for e in every if _is_page_marker(e)]:
+            label = clean_label(m.getAttribute("title") or m.getAttribute("aria-label") or _text(m))
+            if not label:
+                continue
+            if not m.getAttribute("id"):
+                while True:
+                    n += 1
+                    if f"mlpage-{n}" not in ids:
+                        break
+                ids.add(f"mlpage-{n}")
+                m.setAttribute("id", f"mlpage-{n}")
+            lines.append(f'<li><a href="{_esc_attr(rel_path(nav_dir, path) + "#" + m.getAttribute("id"))}">{_esc(label)}</a></li>')
+    if not lines:
+        return None
+    return '<nav epub:type="page-list" id="page-list" hidden="hidden"><ol>' + "".join(lines) + "</ol></nav>"
 
 
 # ------------------------------------------------------------------ audio

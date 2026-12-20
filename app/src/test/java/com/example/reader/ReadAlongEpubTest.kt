@@ -149,4 +149,30 @@ class ReadAlongEpubTest {
         }
         assertEquals(200, placed)
     }
+
+    @Test
+    fun pagesMarkedButNotListed_getAPageListFromTheMarkers() {
+        val src = File(dir, "src4.epub")
+        epub(src, "EPUB/package.opf", mapOf(
+            "EPUB/package.opf" to """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:identifier id="uid">urn:uuid:00000000-1111-2222-3333-444444444444</dc:identifier><dc:title>Test</dc:title><dc:language>nb</dc:language>
+<meta property="dcterms:modified">2020-01-01T00:00:00Z</meta></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="c1"/></spine></package>""",
+            "EPUB/nav.xhtml" to """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Innhold</title></head><body>
+<nav epub:type="toc"><ol><li><a href="text/ch1.xhtml">Kapittel én</a></li></ol></nav></body></html>""",
+            "EPUB/text/ch1.xhtml" to """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="nb"><head><title>Kapittel</title></head><body>
+<p>Det var en mørk natt. Regnet falt på taket<span epub:type="pagebreak" role="doc-pagebreak" title="Page 12">12</span> hele kvelden.</p></body></html>"""))
+        val out = File(dir, "four.epub")
+        ReadAlongEpub.build(src, map("text/ch1.xhtml", 3000, "Det var en mørk natt.", "Regnet falt på taket hele kvelden."),
+            listOf(ReadAlongEpub.Audio(audio, 0, 7000)), ReadAlongEpub.Options(), out)
+        val nav = read(out, "EPUB/nav.xhtml")
+        assertTrue(nav, nav.contains("epub:type=\"page-list\"") && nav.contains("href=\"text/ch1.xhtml#mlpage-1\">12<"))
+        assertTrue(read(out, "EPUB/text/ch1.xhtml").contains("id=\"mlpage-1\""))
+    }
 }

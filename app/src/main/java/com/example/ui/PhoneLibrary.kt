@@ -303,6 +303,7 @@ private fun PhoneBookPage(item: ShelfItem, away: Boolean, onDismiss: () -> Unit,
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf("") }
     var confirmRemove by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
     val doc = item.local
     val r = item.remote
     val localAudio by produceState<org.json.JSONObject?>(null, doc?.id, item.audioHere) {
@@ -359,6 +360,10 @@ private fun PhoneBookPage(item: ShelfItem, away: Boolean, onDismiss: () -> Unit,
                 }
                 if (busy.isNotBlank()) Text(busy, fontSize = 13.sp, color = PInk, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
                 CompanionBookLine(item.key, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+                // A read-along EPUB for Apple Books and other apps: built here, on the tablet or on the computer.
+                val isEpub = (doc?.filePath?.endsWith(".epub", true) ?: false) || (doc == null && r?.fileType.equals("EPUB", true))
+                if (isEpub && item.hasAudio && (r != null || doc != null))
+                    BigButton("Export EPUB with audio…", filled = false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp).fillMaxWidth(), enabled = busy.isBlank()) { showExport = true }
                 Text("What is on this phone", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PInk,
                     modifier = Modifier.fillMaxWidth().drawBehind { drawRect(PInk, size = size.copy(height = 1.5.dp.toPx())) }.padding(horizontal = 16.dp, vertical = 10.dp))
                 StatusRow(
@@ -389,6 +394,7 @@ private fun PhoneBookPage(item: ShelfItem, away: Boolean, onDismiss: () -> Unit,
             }
         }
     }
+    if (showExport) PhoneReadAlongExportDialog(r?.uuid ?: doc?.uuid.orEmpty(), item.title, doc, onDismiss = { showExport = false })
     if (confirmRemove && doc != null) androidx.compose.material3.AlertDialog(
         onDismissRequest = { confirmRemove = false },
         title = { Text("Remove “${item.title}” from this phone?") },
