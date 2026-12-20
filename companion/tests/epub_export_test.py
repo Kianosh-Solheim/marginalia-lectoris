@@ -106,6 +106,19 @@ with zipfile.ZipFile(out3) as z:
     assert 'src="../audio/02.mp3" clipBegin="1.000s" clipEnd="7.000s"' in smil, smil
     assert opf.count('property="dcterms:modified"') == 1 and "2020-01-01" not in opf
 
+# Printed pages marked in the text but not listed: the page list is made from the markers.
+nav4 = nav3.replace('<nav epub:type="page-list" hidden=""><ol><li><a href="text/ch1.xhtml#pdfpage-12">12</a></li></ol></nav>', "")
+ch4 = ch3.replace(' id="pdfpage-12" title="12">12<', ' title="Page 12">12<')
+src4 = os.path.join(tmp, "src4.epub")
+epub(src4, "EPUB/package.opf", {"EPUB/package.opf": opf3, "EPUB/nav.xhtml": nav4, "EPUB/text/ch1.xhtml": ch4})
+out4 = os.path.join(tmp, "four.epub")
+ee.build(src4, m3, [(audio, 0, 7000), (audio, 7000, 7000)], out4)
+with zipfile.ZipFile(out4) as z:
+    nav = z.read("EPUB/nav.xhtml").decode()
+    x = z.read("EPUB/text/ch1.xhtml").decode()
+    assert 'epub:type="page-list"' in nav and 'href="text/ch1.xhtml#mlpage-1">12<' in nav, nav
+    assert 'id="mlpage-1"' in x, x
+
 # Fixed pages for Apple Books (it only reads aloud fixed-layout books): a longer chapter laid out in pages.
 paras = [f"Avsnitt {i}. " + " ".join(f"Setning {i}.{k} har noen ord i seg." for k in range(1, 6)) for i in range(1, 41)]
 body = "".join(f"<p>{p}</p>" + (f'<span epub:type="pagebreak" role="doc-pagebreak" id="pg-{i}" title="{i}"/>' if i % 10 == 0 else "")
@@ -145,7 +158,7 @@ with zipfile.ZipFile(outf) as z:
 
 jar = os.environ.get("EPUBCHECK")
 if jar:
-    for f in (out2, out3, outf):
+    for f in (out2, out3, out4, outf):
         res = subprocess.run(["java", "-jar", jar, f], capture_output=True, text=True)
         print(res.stdout[-600:], res.stderr[-1500:])
         assert res.returncode == 0, f"epubcheck failed for {os.path.basename(f)}"

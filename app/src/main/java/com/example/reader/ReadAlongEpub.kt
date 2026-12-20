@@ -198,6 +198,19 @@ object ReadAlongEpub {
             if (upgrade) {
                 progress("Upgrading the book to EPUB 3…")
                 upgradeToEpub3(zip, opf, opfPath, docs, changed, map.optString("language"), ::freeId)
+            } else if (isEpub3(version)) {
+                // Printed pages marked in the text but not listed: the list added, so reading apps show those numbers.
+                manifest.select("item").firstOrNull { it.attr("properties").split(' ').contains("nav") }?.let { navItem ->
+                    val navPath = itemPath(navItem)
+                    val nav = docs[navPath] ?: zip.getEntry(navPath)?.let { e -> runCatching { xml(zip.getInputStream(e).readBytes().toString(Charsets.UTF_8)) }.getOrNull() }
+                    val body = nav?.selectFirst("body")
+                    if (nav != null && body != null && nav.select("nav").none { it.attr("epub:type").split(' ').contains("page-list") || it.attr("role") == "doc-pagelist" }) {
+                        val list = pageListFromMarkers(opf, opfPath, navPath.substringBeforeLast('/', "")) { p ->
+                            docs[p] ?: zip.getEntry(p)?.let { e -> runCatching { xml(zip.getInputStream(e).readBytes().toString(Charsets.UTF_8)) }.getOrNull() }?.also { docs[p] = it }
+                        }
+                        if (list != null) { body.append(list); docs[navPath] = nav }
+                    }
+                }
             }
             val meta = opf.selectFirst("metadata")
             if (meta != null) {
@@ -408,7 +421,7 @@ object ReadAlongEpub {
                     sb.append("<li><a href=\"").append(escAttr(src)).append("\">").append(escText(label)).append("</a></li>\n")
                 }
                 sb.append("</ol></nav>\n")
-            }
+            } else pageListFromMarkers(opf, opfPath, navDir) { docs[it] }?.let { sb.append(it) }
             sb.append("</body>\n</html>\n")
             changed[navPath] = sb.toString().toByteArray(Charsets.UTF_8)
             // The NCX names the book by the package's identifier.
@@ -440,6 +453,31 @@ object ReadAlongEpub {
     private fun addProp(item: Element, prop: String) {
         val ps = item.attr("properties").split(' ').filter { it.isNotBlank() }
         if (prop !in ps) item.attr("properties", (ps + prop).joinToString(" "))
+    }
+
+    /**
+     * A nav page-list from the printed-page markers in the text (in reading order), for a book whose pages are marked
+     * but not listed: without a list, Apple Books and other apps number the pages themselves. A marker without an id
+     * gets one. Null when the book has no markers.
+     */
+    private fun pageListFromMarkers(opf: Document, opfPath: String, navDir: String, doc: (String) -> Document?): String? {
+        val opfDir = opfPath.substringBeforeLast('/', "")
+        val manifest = opf.selectFirst("manifest") ?: return null
+        val sb = StringBuilder(); var n = 0
+        for (ref in opf.selectFirst("spine")?.select("itemref").orEmpty()) {
+            val item = manifest.select("item").firstOrNull { it.id() == ref.attr("idref") } ?: continue
+            if (item.attr("media-type") != "application/xhtml+xml") continue
+            val href = java.net.URLDecoder.decode(item.attr("href").substringBefore('#').replace("+", "%2B"), "UTF-8")
+            val path = if (opfDir.isEmpty()) href else "$opfDir/$href"
+            val d = doc(path) ?: continue
+            for (m in d.select("*").filter { isPageMarker(it) }) {
+                val label = EpubPageMarks.cleanLabel(m.attr("title").ifBlank { m.attr("aria-label") }.ifBlank { m.text() })
+                if (label.isBlank()) continue
+                if (m.id().isBlank()) { var id: String; do { id = "mlpage-${++n}" } while (d.getElementById(id) != null); m.attr("id", id) }
+                sb.append("<li><a href=\"").append(escAttr(relPath(navDir, path) + "#" + m.id())).append("\">").append(escText(label)).append("</a></li>\n")
+            }
+        }
+        return if (sb.isEmpty()) null else "<nav epub:type=\"page-list\" id=\"page-list\" hidden=\"hidden\"><ol>\n$sb</ol></nav>\n"
     }
 
     private fun escText(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

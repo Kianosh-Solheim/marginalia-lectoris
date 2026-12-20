@@ -42,6 +42,11 @@ object ReadAlongExports {
 @Composable
 fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
+    // On a phone paired with the tablet: the phone's dialog (build here, on the tablet or the computer; share or save).
+    if (remember(document.uuid) { com.example.reader.TabletLink.knows(context, document.uuid) }) {
+        PhoneReadAlongExportDialog(document.uuid, document.title, document, onDismiss)
+        return
+    }
     var info by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
     var upgrade by remember { mutableStateOf(true) }

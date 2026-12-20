@@ -145,6 +145,47 @@ object TabletLink {
     private fun remoteIds(ctx: Context) = runCatching { JSONObject(prefs(ctx).getString("remoteIds", "{}")!!) }.getOrDefault(JSONObject())
 
     /** True when the item with this uuid is also on the paired tablet (downloaded from it, or sent to it). */
+    /** The book's ID on the tablet, when the phone has seen it in the tablet's library. */
+    fun remoteId(ctx: Context, uuid: String): Long? = remoteIds(ctx).optLong(uuid, 0L).takeIf { uuid.isNotBlank() && it > 0 }
+
+    // ------------------------------------------------------------------------- Read-along EPUB export
+
+    /** What the tablet's export dialog would offer for the book (EPUB version, audio, the computer). */
+    suspend fun readAlongInfo(ctx: Context, id: Long): JSONObject = withContext(Dispatchers.IO) {
+        JSONObject(call(ctx, "/api/doc/$id/audiobook/export-epub"))
+    }
+
+    /** Asks Marginalia Companion, through the tablet, to build the EPUB; it asks on the computer where it goes. */
+    suspend fun readAlongOnComputer(ctx: Context, id: Long, opts: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        JSONObject(callBytes(ctx, "/api/doc/$id/audiobook/export-epub/computer", "POST", opts.toString().toByteArray()))
+    }
+
+    /**
+     * Builds the EPUB on the tablet (it stays in the book's folder there too) and downloads it to [out].
+     * The tablet answers only when it is done, which can take many minutes when audio is converted.
+     */
+    suspend fun readAlongOnTablet(ctx: Context, id: Long, opts: JSONObject, out: File, progress: (String) -> Unit): JSONObject = withContext(Dispatchers.IO) {
+        val l = link(ctx) ?: throw IllegalStateException("Not paired with a tablet.")
+        progress("Building on the tablet… (large audiobooks take a few minutes)")
+        var last: Exception? = null
+        var r: JSONObject? = null
+        for (url in l.urls) {
+            try {
+                r = LanHttp.request(url, "/api/doc/$id/audiobook/export-epub", "POST", l.key, opts.toString().toByteArray(), 8000, readTimeoutMs = 2 * 3600_000).use { res ->
+                    if (res.code !in 200..299) throw HttpError(res.code, errorText(res))
+                    JSONObject(res.body.readBytes().toString(Charsets.UTF_8))
+                }
+                good(ctx, l, url); break
+            } catch (e: HttpError) { throw e } catch (e: Exception) { last = e }
+        }
+        val made = r ?: throw (last ?: IllegalStateException("The tablet has no address."))
+        val size = made.optLong("size")
+        fetchToFile(ctx, "/api/doc/$id/files?rel=${java.net.URLEncoder.encode(made.getString("name"), "UTF-8").replace("+", "%20")}&download=1", out) { done ->
+            progress("Copying it to the phone: ${mb(done)} of ${mb(size)}")
+        }
+        made
+    }
+
     fun knows(ctx: Context, uuid: String): Boolean = uuid.isNotBlank() && link(ctx) != null && remoteIds(ctx).has(uuid)
 
     private fun rememberId(ctx: Context, uuid: String, id: Long) {
