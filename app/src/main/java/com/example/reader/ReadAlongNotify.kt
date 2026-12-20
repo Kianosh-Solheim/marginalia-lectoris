@@ -82,6 +82,7 @@ object ReadAlongNotify {
                 .setSmallIcon(if (error == null) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
                 .setContentTitle(if (error == null) "EPUB with audio ready: ${j.title}" else "EPUB with audio failed: ${j.title}")
                 .setContentText(error ?: file?.name.orEmpty())
+                .setStyle(NotificationCompat.BigTextStyle().bigText(error ?: file?.name.orEmpty()))
                 .setContentIntent(open(app)).setAutoCancel(true).build())
         }
         if (running.isEmpty()) { nm.cancel(NOTE_ID); ReadAlongExportService.stop(app) } else draw(app, force = true)
@@ -104,6 +105,21 @@ object ReadAlongNotify {
 /** Keeps a read-along export going with the screen off, showing [ReadAlongNotify]'s notification. */
 class ReadAlongExportService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
+    /** Keeps the processor awake with the screen off (power saving otherwise slows or stops the work). */
+    private var wake: android.os.PowerManager.WakeLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wake = runCatching {
+            (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "marginalia:read-along-export").apply { acquire(6 * 3600_000L) }
+        }.getOrNull()
+    }
+
+    override fun onDestroy() {
+        runCatching { if (wake?.isHeld == true) wake?.release() }
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // startForeground always comes first (Android requires it after startForegroundService), then a stop if the

@@ -35,19 +35,50 @@ object AudioToM4a {
                 MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.any { !it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
             }.getOrDefault(false)
             if (opus && !hasDecoder) {
-                val w = AacWriter(tmp, 48_000)
-                try { OggOpusPcm.decodeAll(src, progress) { pcm, n -> w.write(pcm, n) }; w.finish() } finally { w.release() }
+                decodeOpusInApp(src, tmp, progress)
             } else {
                 requireNotNull(mime) { "Android cannot open “${src.name}” as audio." }
-                decodeWithAndroid(src, tmp, progress)
+                try {
+                    decodeWithAndroid(src, tmp, progress)
+                } catch (t: Throwable) {
+                    // Android's decoder failed (some phones' Opus decoders, or the system taking the codec back in
+                    // power saving): Opus is decoded in the app instead, other audio is tried once more.
+                    android.util.Log.w("AudioToM4a", "Android's decoder failed for ${src.name}: ${describe(t)}", t)
+                    tmp.delete()
+                    if (opus) decodeOpusInApp(src, tmp, progress) else decodeWithAndroid(src, tmp, progress)
+                }
             }
             progress(1.0)
             if (out.exists()) out.delete()
             if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
         } catch (t: Throwable) {
             tmp.delete()
-            throw IllegalStateException("Could not convert “${src.name}” to M4A: ${t.message ?: t.javaClass.simpleName}", t)
+            throw IllegalStateException("Could not convert “${src.name}” to M4A: ${describe(t)}", t)
         }
+    }
+
+    private fun decodeOpusInApp(src: File, target: File, progress: (Double) -> Unit) {
+        val w = AacWriter(target, 48_000)
+        try { OggOpusPcm.decodeAll(src, progress) { pcm, n -> w.write(pcm, n) }; w.finish() } finally { w.release() }
+    }
+
+    /**
+     * What went wrong, in full: the kind of error, its message (often empty from Android's codecs), a codec's
+     * error code and diagnostics, and what caused it.
+     */
+    fun describe(t: Throwable): String {
+        val parts = ArrayList<String>()
+        var e: Throwable? = t; var depth = 0
+        while (e != null && depth++ < 4) {
+            val msg = e.message?.trim().orEmpty()
+            val extra = (e as? MediaCodec.CodecException)?.let { c ->
+                listOfNotNull("code ${c.errorCode}", c.diagnosticInfo?.takeIf { it.isNotBlank() },
+                    if (c.isTransient) "temporary" else null, if (android.os.Build.VERSION.SDK_INT >= 23 && c.errorCode == MediaCodec.CodecException.ERROR_RECLAIMED) "the system took the codec back" else null).joinToString(", ")
+            }
+            parts += e.javaClass.simpleName + (if (msg.isNotEmpty()) ": $msg" else "") + (if (!extra.isNullOrBlank()) " ($extra)" else "")
+            e = e.cause?.takeIf { it !== e }
+        }
+        return parts.joinToString(" ← ")
     }
 
     private fun decodeWithAndroid(src: File, target: File, progress: (Double) -> Unit) {

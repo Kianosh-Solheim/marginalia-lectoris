@@ -1503,7 +1503,7 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                             progress = { msg -> com.example.reader.ReadAlongNotify.update(context, key, msg) },
                             frac = { f -> com.example.reader.ReadAlongNotify.update(context, key, frac = f) })
                     }.also { com.example.reader.ReadAlongNotify.finish(context, key, it.file) }
-                } catch (e: Exception) { com.example.reader.ReadAlongNotify.finish(context, key, null, e.message ?: "The export failed."); throw e }
+                } catch (e: Exception) { com.example.reader.ReadAlongNotify.finish(context, key, null, e.message?.takeIf { it.isNotBlank() } ?: com.example.reader.AudioToM4a.describe(e)); throw e }
                 HttpResponse.json(JSONObject().put("name", r.file.name).put("size", r.file.length()).put("sentences", r.sentences).put("placed", r.placed)
                     .put("wholeParagraphs", r.wholeParagraphs).put("upgraded", r.upgraded).put("converted", r.converted).put("pages", r.pages).toString())
             }

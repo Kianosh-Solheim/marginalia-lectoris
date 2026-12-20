@@ -102,11 +102,11 @@ fun ReadAlongExportDialog(document: DocumentEntity, onDismiss: () -> Unit) {
                                 progress = { msg -> com.example.reader.ReadAlongNotify.update(context, key, msg); ReadAlongExports.scope.launch(Dispatchers.Main) { ReadAlongExports.busy[id] = msg } },
                                 frac = { f -> com.example.reader.ReadAlongNotify.update(context, key, frac = f) })
                         }
-                        com.example.reader.ReadAlongNotify.finish(context, key, r.getOrNull()?.file, r.exceptionOrNull()?.let { it.message ?: "The export failed." })
+                        com.example.reader.ReadAlongNotify.finish(context, key, r.getOrNull()?.file, r.exceptionOrNull()?.let { it.message?.takeIf { m -> m.isNotBlank() } ?: com.example.reader.AudioToM4a.describe(it) })
                         withContext(Dispatchers.Main) {
                             ReadAlongExports.busy.remove(id)
                             r.onSuccess { Toast.makeText(context, "Saved in the book’s folder: ${it.file.name}", Toast.LENGTH_LONG).show() }
-                                .onFailure { Toast.makeText(context, it.message ?: "The export failed.", Toast.LENGTH_LONG).show() }
+                                .onFailure { Toast.makeText(context, it.message?.takeIf { m -> m.isNotBlank() } ?: com.example.reader.AudioToM4a.describe(it), Toast.LENGTH_LONG).show() }
                         }
                     }
                 })

@@ -172,11 +172,11 @@ private fun startExport(context: Context, uuid: String, title: String, work: sus
                 PhoneReadAlongExports.scope.launch(Dispatchers.Main) { if (PhoneReadAlongExports.busy.containsKey(uuid)) PhoneReadAlongExports.busy[uuid] = msg }
             }, { f -> com.example.reader.ReadAlongNotify.update(context, key, frac = f) })
         }
-        com.example.reader.ReadAlongNotify.finish(context, key, r.getOrNull(), r.exceptionOrNull()?.let { it.message ?: "The export failed." })
+        com.example.reader.ReadAlongNotify.finish(context, key, r.getOrNull(), r.exceptionOrNull()?.let { it.message?.takeIf { m -> m.isNotBlank() } ?: com.example.reader.AudioToM4a.describe(it) })
         withContext(Dispatchers.Main) {
             PhoneReadAlongExports.busy.remove(uuid)
             r.onSuccess { PhoneReadAlongExports.made[uuid] = it; Toast.makeText(context, "The EPUB with audio is ready: ${it.name}", Toast.LENGTH_LONG).show() }
-                .onFailure { Toast.makeText(context, it.message ?: "The export failed.", Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(context, it.message?.takeIf { m -> m.isNotBlank() } ?: com.example.reader.AudioToM4a.describe(it), Toast.LENGTH_LONG).show() }
         }
     }
 }
