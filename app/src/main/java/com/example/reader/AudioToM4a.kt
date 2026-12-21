@@ -57,9 +57,13 @@ object AudioToM4a {
         }
     }
 
+    /**
+     * Opus decoded in the app (pure Java, so slower than Android's own decoder): straight to 24 kHz, which halves
+     * both the decoding and the AAC encoding and keeps everything a voice needs (up to 12 kHz).
+     */
     private fun decodeOpusInApp(src: File, target: File, progress: (Double) -> Unit) {
-        val w = AacWriter(target, 48_000)
-        try { OggOpusPcm.decodeAll(src, progress) { pcm, n -> w.write(pcm, n) }; w.finish() } finally { w.release() }
+        val w = AacWriter(target, 24_000)
+        try { OggOpusPcm.decodeAll(src, progress, rate = 24_000) { pcm, n -> w.write(pcm, n) }; w.finish() } finally { w.release() }
     }
 
     /**

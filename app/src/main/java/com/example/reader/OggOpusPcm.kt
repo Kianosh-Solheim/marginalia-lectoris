@@ -92,22 +92,25 @@ object OggOpusPcm {
      * The whole file decoded as 48 kHz mono 16-bit PCM, handed on piece by piece (for converting it to another
      * format); [onPcm] gets the samples and how many of them are valid, [onProgress] the share done.
      */
-    fun decodeAll(f: File, onProgress: (Double) -> Unit = {}, onPcm: (ShortArray, Int) -> Unit) {
+    fun decodeAll(f: File, onProgress: (Double) -> Unit = {}, rate: Int = 48_000, onPcm: (ShortArray, Int) -> Unit) {
+        require(rate in setOf(8_000, 12_000, 16_000, 24_000, 48_000)) { "Opus decodes at 8, 12, 16, 24 or 48 kHz" }
         val ix = index(f)
-        val dec = org.concentus.OpusDecoder(48_000, 1)
-        val pcm = ShortArray(48_000 * 120 / 1000)
-        val lastG = ix.granules.lastOrNull { it > 0 } ?: 0L
-        var skip = ix.preSkip.toLong(); var at = 0L; var lastReport = 0L
+        // Opus decodes straight to a lower rate, which is quicker than decoding at 48 kHz and resampling.
+        val dec = org.concentus.OpusDecoder(rate, 1)
+        val pcm = ShortArray(rate * 120 / 1000)
+        val per48 = 48_000 / rate
+        val lastG = (ix.granules.lastOrNull { it > 0 } ?: 0L) / per48
+        var skip = ix.preSkip.toLong() / per48; var at = 0L; var lastReport = 0L
         RandomAccessFile(f, "r").use { raf ->
             for (pkt in packets(raf, ix, ix.firstAudio)) {
                 if (pkt.isEmpty()) continue
                 val n = try { dec.decode(pkt, 0, pkt.size, pcm, 0, pcm.size, false) }
-                catch (_: Exception) { val k = runCatching { org.concentus.OpusPacketInfo.getNumSamples(pkt, 0, pkt.size, 48_000) }.getOrDefault(0).coerceIn(0, pcm.size); java.util.Arrays.fill(pcm, 0, k, 0); k }
+                catch (_: Exception) { val k = runCatching { org.concentus.OpusPacketInfo.getNumSamples(pkt, 0, pkt.size, rate) }.getOrDefault(0).coerceIn(0, pcm.size); java.util.Arrays.fill(pcm, 0, k, 0); k }
                 if (n <= 0) continue
                 at += n
                 if (skip >= n) { skip -= n; continue }
                 if (skip > 0) { val k = skip.toInt(); System.arraycopy(pcm, k, pcm, 0, n - k); onPcm(pcm, n - k); skip = 0 } else onPcm(pcm, n)
-                if (lastG > 0 && at - lastReport > 48_000L * 30) { lastReport = at; onProgress((at.toDouble() / lastG).coerceIn(0.0, 1.0)) }
+                if (lastG > 0 && at - lastReport > rate * 30L) { lastReport = at; onProgress((at.toDouble() / lastG).coerceIn(0.0, 1.0)) }
             }
         }
     }

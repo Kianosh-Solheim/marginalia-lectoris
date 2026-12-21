@@ -65,9 +65,15 @@ object AudiobookEpub {
             val audio = parts.mapIndexed { i, p ->
                 val ext = p.file.extension.lowercase(Locale.ROOT)
                 if (opts.convertAudio && ext !in ReadAlongEpub.PLAYABLE_AUDIO) {
-                    val out = File(work, "%02d.m4a".format(i + 1))
+                    // Kept (in the cache) for the next export of the same audio: converting is the slow part.
+                    val dir = File(ctx.cacheDir, "read-along-m4a").apply { mkdirs() }
+                    val stem = "doc${doc.id}-${i + 1}-"
+                    val out = File(dir, "$stem${p.file.length()}-${p.file.lastModified()}.m4a")
                     val k = converted
-                    AudioToM4a.convert(p.file, out) { f -> progress("Converting the audio ${i + 1} of ${parts.size} to M4A: ${(f * 100).toInt()}%"); frac(((k + f) / toConvert * convShare).toFloat()) }
+                    if (!(out.isFile && out.length() > 0)) {
+                        dir.listFiles()?.filter { it.name.startsWith(stem) }?.forEach { it.delete() }
+                        AudioToM4a.convert(p.file, out) { f -> progress("Converting the audio ${i + 1} of ${parts.size} to M4A: ${(f * 100).toInt()}%"); frac(((k + f) / toConvert * convShare).toFloat()) }
+                    }
                     converted++
                     ReadAlongEpub.Audio(out, p.startMs, p.durationMs)
                 } else ReadAlongEpub.Audio(p.file, p.startMs, p.durationMs)

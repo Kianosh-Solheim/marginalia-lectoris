@@ -107,7 +107,7 @@ fun PhoneReadAlongExportDialog(uuid: String, title: String, local: DocumentEntit
                         "This book is EPUB ${info.optString("epubVersion").ifBlank { "2" }}. Apps only read aloud EPUB 3." + if (fixed) " Fixed pages need it." else "")
                     val unplayable = info.optJSONArray("unplayable")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
                     if (unplayable.isNotEmpty()) PhoneChoice(convert, { convert = it }, "Convert audio to M4A",
-                        "Apple Books cannot play ${unplayable.joinToString(", ")}. The copy gets the audio as M4A (AAC), the same length, so the sync still fits.")
+                        "Apple Books cannot play ${unplayable.joinToString(", ")}. The copy gets the audio as M4A (AAC), the same length, so the sync still fits. Converting a whole audiobook is slow on a phone (more so in power saving); the computer does it much faster, and the phone keeps the converted audio for the next export.")
                 }
             }
             if (running == null && made == null && tabletNote.isNotBlank()) Text(tabletNote, fontSize = 12.sp, color = Color(0xFF52525B))
