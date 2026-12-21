@@ -19,7 +19,8 @@ object AudioToM4a {
     private val AAC_RATES = setOf(8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
     private const val BIT_RATE = 64_000
 
-    fun convert(src: File, out: File, progress: (Double) -> Unit = {}) {
+    /** [note]: said when Android's decoder fails and the slower in-app one takes over (with why). */
+    fun convert(src: File, out: File, note: (String) -> Unit = {}, progress: (Double) -> Unit = {}) {
         out.parentFile?.mkdirs()
         val tmp = File(out.parentFile, ".${out.name}.part").apply { delete() }
         try {
@@ -44,6 +45,7 @@ object AudioToM4a {
                     // Android's decoder failed (some phones' Opus decoders, or the system taking the codec back in
                     // power saving): Opus is decoded in the app instead, other audio is tried once more.
                     android.util.Log.w("AudioToM4a", "Android's decoder failed for ${src.name}: ${describe(t)}", t)
+                    note("Android’s decoder failed (${describe(t)}), so the app converts it itself, which is slower")
                     tmp.delete()
                     if (opus) decodeOpusInApp(src, tmp, progress) else decodeWithAndroid(src, tmp, progress)
                 }

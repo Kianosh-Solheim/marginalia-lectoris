@@ -49,6 +49,7 @@ object ReadAlongNotify {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("EPUB with audio: ${j.title}$more")
             .setContentText(j.msg)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(j.msg))
             .setProgress(1000, ((j.frac ?: 0f).coerceIn(0f, 1f) * 1000).toInt(), j.frac == null)
             .setOnlyAlertOnce(true).setOngoing(true).setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

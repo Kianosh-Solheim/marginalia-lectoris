@@ -72,7 +72,11 @@ object AudiobookEpub {
                     val k = converted
                     if (!(out.isFile && out.length() > 0)) {
                         dir.listFiles()?.filter { it.name.startsWith(stem) }?.forEach { it.delete() }
-                        AudioToM4a.convert(p.file, out) { f -> progress("Converting the audio ${i + 1} of ${parts.size} to M4A: ${(f * 100).toInt()}%"); frac(((k + f) / toConvert * convShare).toFloat()) }
+                        var why = ""
+                        AudioToM4a.convert(p.file, out, note = { why = it; progress(it) }) { f ->
+                            progress("Converting the audio ${i + 1} of ${parts.size} to M4A: ${(f * 100).toInt()}%" + if (why.isNotEmpty()) " ($why)" else "")
+                            frac(((k + f) / toConvert * convShare).toFloat())
+                        }
                     }
                     converted++
                     ReadAlongEpub.Audio(out, p.startMs, p.durationMs)
