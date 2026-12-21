@@ -49,7 +49,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /** The audience screen on a second display: Miracast / wireless display, or a cable (HDMI, USB‑C). */
-private class AudiencePresentation(activity: Activity, display: Display, private val url: String) : Presentation(activity, display) {
+private class AudiencePresentation(activity: Activity, display: Display, private val pageUrl: String) : Presentation(activity, display) {
     private var web: WebView? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -63,7 +63,7 @@ private class AudiencePresentation(activity: Activity, display: Display, private
             setBackgroundColor(android.graphics.Color.BLACK)
             webViewClient = WebViewClient()
             webChromeClient = WebChromeClient()
-            loadUrl(url)
+            loadUrl(pageUrl)
         }
         web = w
         setContentView(w)
