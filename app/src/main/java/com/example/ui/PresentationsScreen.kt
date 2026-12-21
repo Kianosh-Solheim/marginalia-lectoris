@@ -97,7 +97,7 @@ fun PresentationsScreen(onClose: () -> Unit) {
                     "application/vnd.oasis.opendocument.presentation", "application/pdf", "application/vnd.ms-powerpoint", "application/octet-stream"))
             })
         }
-        Text("PowerPoint (.pptx), LibreOffice (.odp) or PDF. Present here, and show the slides full screen on a computer: open the library address in its browser and choose Presentations → Audience screen. Files can also be dropped into the web view.",
+        Text("PowerPoint (.pptx), LibreOffice (.odp) or PDF. Present here, and show the slides on a screen with Cast: a Chromecast or Google TV, a wireless display or cable, or a computer's browser (Presentations → Audience screen). Files can also be dropped into the web view.",
             fontSize = 14.sp, color = grey)
         if (status.isNotBlank()) Text(status, fontSize = 14.sp, color = Color.Black)
         if (decks.isEmpty()) Text("No presentations yet.", fontSize = 15.sp, color = Color.Black)
@@ -155,16 +155,27 @@ fun PresenterView(deck: Presentations.Deck, onClose: () -> Unit) {
         w?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { w?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
+    var castOpen by remember { mutableStateOf(false) }
+    var secondScreen by remember { mutableStateOf<String?>(null) }
+    val castState by com.example.cast.GoogleCast.state
+    // A wireless display (Miracast) or a cable shows the audience screen while this screen is open.
+    SecondScreen(port?.takeIf { running }) { secondScreen = it }
+    // Casting ends with the presenter screen.
+    DisposableEffect(Unit) { onDispose { com.example.cast.GoogleCast.stopIfCasting() } }
     BackHandler { onClose() }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         val p = port
         val audience = addresses.firstOrNull()?.url
+        val casting = (castState as? com.example.cast.GoogleCast.State.Casting)?.name
         Row(Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (audience != null) "Audience screen: open $audience/#/audience on the projector computer · PIN ${WebServer.pin.value.chunked(3).joinToString(" ")}"
+                if (casting != null || secondScreen != null) listOfNotNull(casting?.let { "Casting to $it" }, secondScreen?.let { "Showing on $it" }).joinToString(" · ") +
+                    (if (audience != null) " · also at $audience/#/audience" else "")
+                else if (audience != null) "Audience screen: open $audience/#/audience on the projector computer · PIN ${WebServer.pin.value.chunked(3).joinToString(" ")}"
                 else "Connect the tablet to the same Wi‑Fi as the projector computer, its hotspot, or a USB cable (USB tethering).",
                 color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f)
             )
+            TextButton(onClick = { castOpen = true }) { Text(if (casting != null || secondScreen != null) "Cast ●" else "Cast", color = Color.White, fontWeight = FontWeight.Bold) }
             TextButton(onClick = onClose) { Text("Close", color = Color.White, fontWeight = FontWeight.Bold) }
         }
         if (p == null || !running) {
@@ -193,4 +204,5 @@ fun PresenterView(deck: Presentations.Deck, onClose: () -> Unit) {
             )
         }
     }
+    if (castOpen) CastMenu(secondScreen, addresses.firstOrNull()?.url) { castOpen = false }
 }

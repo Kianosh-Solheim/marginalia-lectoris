@@ -603,6 +603,7 @@ async function showPresenter(id, params) {
     h('b', { class: 'p-title' }, meta.title),
     counter, clock, status,
     h('span', { class: 'spacer' }),
+    eink ? null : h('button', { class: 'btn', title: 'Show the slides on a TV or projector', onclick: () => castHelp() }, 'Cast'),
     blackBtn);
   clear(root).append(bar,
     h('div', { class: 'p-body' },
@@ -638,6 +639,27 @@ async function showPresenter(id, params) {
     status.textContent = r.audiences ? `● ${r.audiences} audience screen${r.audiences === 1 ? '' : 's'}` : '○ No audience screen yet';
     status.className = 'p-status mono' + (r.audiences ? ' ok' : '');
     status.title = r.audiences ? '' : 'On the projector computer, open ' + ((r.addresses || [])[0] || {}).url + '/#/audience';
+    castFrame(r);
+  }
+  // Google Cast (started on the tablet): the receiver cannot reach the tablet itself, so the tablet sends it
+  // a picture of the slide as the audience sees it, drawn here; ink, laser and black follow as live messages.
+  let castBusy = false, castSent = '', castAt = 0;
+  const castKey = () => `${id}|${cur}|${build}`;
+  async function castFrame(r) {
+    if (!r || !r.cast || castBusy) return;
+    if (r.castKey === castKey() || (castSent === castKey() && Date.now() - castAt < 8000)) return;
+    castBusy = true;
+    try {
+      for (let tries = 0; tries < 4; tries++) {
+        const want = castKey();
+        const data = await slideFrame(deck, cur, build);
+        if (!data) break;
+        await api('live/frame', { method: 'POST', json: { key: want, aspect: deck.aspect, data } });
+        castSent = want; castAt = Date.now();
+        if (want === castKey()) break; // otherwise the slide moved on while drawing: draw again
+      }
+    } catch (e) { console.warn('Cast picture', e); }
+    finally { castBusy = false; }
   }
   // Ask the tablet now and then how many audience screens follow.
   const statusLoop = async () => { while (document.body.contains(root)) { try { showStatus(await api('live')); } catch (_) { showStatus(null); } await new Promise(r => setTimeout(r, 5000)); } };
@@ -703,6 +725,53 @@ async function showPresenter(id, params) {
   setInterval(() => { if (startedAt) { const s = Math.floor((Date.now() - startedAt) / 1000); clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; } }, 1000);
   show(cur);
   statusLoop();
+}
+
+/** A JPEG (base64) of slide `i` with animation step `build` done, 1920 pixels wide, for Google Cast. */
+async function slideFrame(deck, i, build) {
+  const w = 1920, hh = Math.round(w * deck.aspect);
+  const tmp = h_('div', { position: 'fixed', left: '-30000px', top: '0', width: w + 'px', height: hh + 'px', overflow: 'hidden', background: '#fff' });
+  document.body.append(tmp);
+  try {
+    await deck.render(i, tmp);
+    const root = slideRoot(tmp);
+    let pic = null;
+    if (!root) pic = tmp.querySelector(':scope > canvas') || tmp.querySelector('canvas');
+    if (root || !pic) {
+      const tl = root ? timelineOf(deck, i, tmp) : null;
+      if (tl) SlideAnim.apply(tl, root, Math.min(build, tl.steps()), 0);
+      if (!window.htmlToImage) return null;
+      pic = await htmlToImage.toCanvas(tmp, { width: w, height: hh, pixelRatio: 1, skipFonts: true, cacheBust: false,
+        style: { position: 'relative', left: '0', top: '0', width: w + 'px', height: hh + 'px' } });
+    }
+    const out = document.createElement('canvas');
+    out.width = w; out.height = hh;
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, hh);
+    ctx.drawImage(pic, 0, 0, w, hh);
+    return out.toDataURL('image/jpeg', 0.85).split(',')[1];
+  } finally {
+    if (tmp._handle) { try { tmp._handle.dispose(); } catch (_) {} }
+    tmp.remove();
+  }
+}
+
+/** The web presenter's Cast button: how to put the audience screen on a TV or projector from a computer. */
+function castHelp() {
+  const open = () => window.open(location.pathname + '#/audience', 'marginalia-audience', 'popup,width=1280,height=720');
+  modal((box, close) => {
+    const step = (title, ...lines) => h('div', { style: { marginBottom: '12px' } }, h('b', null, title), ...lines.map(l => h('div', { class: 'muted', style: { fontSize: '13px' } }, l)));
+    box.append(
+      h('h2', null, 'Show the slides on a screen'),
+      h('p', null, 'Open the audience screen in its own window, send that window to the TV, and keep this presenter view here.'),
+      h('div', { class: 'row', style: { marginBottom: '14px' } }, h('button', { class: 'btn fill', onclick: open }, 'Open the audience screen')),
+      step('Chromecast or Google TV', 'Chrome: ⋮ → Cast… → Sources → Cast tab, then pick the TV.', 'Edge: ⋯ → More tools → Cast media to device.'),
+      step('Apple TV (AirPlay), from a Mac', 'Control Centre → Screen Mirroring → the Apple TV → Use as separate display. Drag the audience window onto it and press F.'),
+      step('Miracast, from Windows', 'Press Windows + K and pick the TV or display, then Windows + P → Extend. Drag the audience window onto it and press F.'),
+      step('Cable (HDMI, USB‑C)', 'Plug in, extend the desktop, drag the audience window onto the projector and press F.'),
+      step('From the tablet', 'On the tablet, Presentations → Present → Cast sends the slides straight to a Chromecast or Google TV, or to a wireless display or cable when the tablet has one.'),
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Close')));
+  });
 }
 
 // ------------------------------------------------------------------ the audience screen
