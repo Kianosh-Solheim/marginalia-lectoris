@@ -19,7 +19,8 @@ object AudioToM4a {
     private val AAC_RATES = setOf(8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
     private const val BIT_RATE = 64_000
 
-    fun convert(src: File, out: File, progress: (Double) -> Unit = {}) {
+    /** [note]: said when Android's decoder fails and the slower in-app one takes over (with why). */
+    fun convert(src: File, out: File, note: (String) -> Unit = {}, progress: (Double) -> Unit = {}) {
         out.parentFile?.mkdirs()
         val tmp = File(out.parentFile, ".${out.name}.part").apply { delete() }
         try {
@@ -44,6 +45,7 @@ object AudioToM4a {
                     // Android's decoder failed (some phones' Opus decoders, or the system taking the codec back in
                     // power saving): Opus is decoded in the app instead, other audio is tried once more.
                     android.util.Log.w("AudioToM4a", "Android's decoder failed for ${src.name}: ${describe(t)}", t)
+                    note("Android’s decoder failed (${describe(t)}), so the app converts it itself, which is slower")
                     tmp.delete()
                     if (opus) decodeOpusInApp(src, tmp, progress) else decodeWithAndroid(src, tmp, progress)
                 }
@@ -57,9 +59,13 @@ object AudioToM4a {
         }
     }
 
+    /**
+     * Opus decoded in the app (pure Java, so slower than Android's own decoder): straight to 24 kHz, which halves
+     * both the decoding and the AAC encoding and keeps everything a voice needs (up to 12 kHz).
+     */
     private fun decodeOpusInApp(src: File, target: File, progress: (Double) -> Unit) {
-        val w = AacWriter(target, 48_000)
-        try { OggOpusPcm.decodeAll(src, progress) { pcm, n -> w.write(pcm, n) }; w.finish() } finally { w.release() }
+        val w = AacWriter(target, 24_000)
+        try { OggOpusPcm.decodeAll(src, progress, rate = 24_000) { pcm, n -> w.write(pcm, n) }; w.finish() } finally { w.release() }
     }
 
     /**
