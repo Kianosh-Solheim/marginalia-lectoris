@@ -1,0 +1,36 @@
+# Publishes the Google Cast receiver page (cast-receiver/) on GitHub Pages:
+# https://kianosh-solheim.github.io/marginalia-lectoris/ — the address registered in the Cast SDK
+# Developer Console. Pages must be set to "GitHub Actions" under Settings → Pages (once).
+name: Cast receiver
+
+on:
+  push:
+    branches: [main]
+    paths: ['cast-receiver/**', '.github/workflows/cast-receiver.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: cast-receiver
+      - id: deployment
+        uses: actions/deploy-pages@v4

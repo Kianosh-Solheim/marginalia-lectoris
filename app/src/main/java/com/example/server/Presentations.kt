@@ -324,8 +324,26 @@ object Presentations {
     fun setLive(id: String, slide: Int, black: Boolean, ink: JSONArray?, laser: JSONObject? = null, build: Int = 0) {
         synchronized(lock) {
             live = Live(id, slide, black, live.version + 1, ink, laser, build)
+            liveState.value = live
             (lock as Object).notifyAll()
         }
+    }
+
+    /** The live state as a flow, for Google Cast (which sends ink, laser and black to its receiver). */
+    val liveState = kotlinx.coroutines.flow.MutableStateFlow(Live())
+
+    // ------------------------------------------------------------------------ Google Cast: pictures of the slides
+
+    /** A picture of the current slide as the audience sees it: [key] is "deck|slide|build", [jpegBase64] the JPEG. */
+    data class CastFrame(val key: String, val jpegBase64: String, val aspect: Double)
+
+    /** Set while a Google Cast session runs: the presenter page then sends a picture of each new slide state. */
+    @Volatile var castWanted = false
+    val castFrame = kotlinx.coroutines.flow.MutableStateFlow<CastFrame?>(null)
+
+    fun setCastFrame(key: String, jpegBase64: String, aspect: Double) {
+        require(jpegBase64.isNotBlank()) { "No picture." }
+        castFrame.value = CastFrame(key, jpegBase64, if (aspect > 0.1 && aspect < 10) aspect else 9.0 / 16)
     }
 
     /** Waits up to [waitMs] for a change after [since]; returns the state. */
@@ -346,4 +364,5 @@ object Presentations {
 
     fun liveJson(l: Live = live): JSONObject = JSONObject().put("id", l.id).put("slide", l.slide).put("black", l.black)
         .put("version", l.version).put("audiences", audienceCount()).put("ink", l.ink ?: JSONArray()).put("laser", l.laser ?: JSONObject.NULL).put("build", l.build)
+        .put("cast", castWanted).put("castKey", castFrame.value?.key.orEmpty())
 }

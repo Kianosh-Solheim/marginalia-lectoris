@@ -1223,6 +1223,11 @@ class LibraryApi(private val context: Context, private val pinMatches: (String) 
                 P.setLive(b.optString("id"), b.optInt("slide"), b.optBoolean("black"), b.optJSONArray("ink"), b.optJSONObject("laser"), b.optInt("build"))
                 HttpResponse.json(P.liveJson().toString())
             }
+            rest == listOf("frame") && req.method == "POST" -> {
+                val b = JSONObject(req.bodyText(16 * 1024 * 1024))
+                P.setCastFrame(b.optString("key"), b.optString("data"), b.optDouble("aspect", 9.0 / 16))
+                HttpResponse.json(P.liveJson().toString())
+            }
             rest.isEmpty() -> {
                 if (req.query["role"] == "audience") P.audienceSeen(req.remote)
                 val since = req.query["since"]?.toLongOrNull() ?: -1

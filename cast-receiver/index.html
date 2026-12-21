@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Marginalia Lectoris · Audience screen</title>
+<!--
+  Google Cast receiver for Marginalia Lectoris presentation mode, published on GitHub Pages.
+  The TV cannot reach the tablet's own server, so the tablet sends everything over the Cast
+  connection (namespace urn:x-cast:no.marginalia.present):
+    {t:"frame", key:"deck|slide|build", aspect, data:<JPEG, base64>}   a picture of the slide
+    {t:"live",  key:"deck|slide", black, ink:[strokes], laser:{x,y}|null}
+    {t:"laser", laser:{x,y}|null}
+    {t:"part",  id, i, n, d}   one part of a longer message (Cast messages are at most 64 KB)
+-->
+<script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  #stage { position: absolute; background: #000; }
+  #slide { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #ink { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #laser { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+    background: radial-gradient(circle, #ff6b81 0, #e11d48 55%, rgba(225, 29, 72, 0) 72%);
+    box-shadow: 0 0 22px 8px rgba(225, 29, 72, .55); }
+  #black { position: fixed; inset: 0; background: #000; }
+  #wait { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #e7e5e4; font-family: Georgia, 'Times New Roman', serif; text-align: center; }
+  #wait h1 { font-size: 54px; margin: 0 0 14px; font-weight: 700; }
+  #wait p { font-size: 26px; margin: 0; color: #a8a29e; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage" hidden><img id="slide" alt=""><canvas id="ink"></canvas><div id="laser" hidden></div></div>
+<div id="black" hidden></div>
+<div id="wait"><h1>Marginalia Lectoris</h1><p>Waiting for the presenter…</p></div>
+<script>
+'use strict';
+const NS = 'urn:x-cast:no.marginalia.present';
+const stage = document.getElementById('stage'), slide = document.getElementById('slide');
+const inkC = document.getElementById('ink'), laserDot = document.getElementById('laser');
+const blackout = document.getElementById('black'), wait = document.getElementById('wait');
+let aspect = 9 / 16, frameKey = '', live = { key: '', ink: [], black: false, laser: null };
+const parts = new Map();
+
+function place() {
+  const W = window.innerWidth, H = window.innerHeight;
+  const w = Math.min(W, H / aspect), h = w * aspect;
+  Object.assign(stage.style, { width: w + 'px', height: h + 'px', left: (W - w) / 2 + 'px', top: (H - h) / 2 + 'px' });
+  drawInk();
+}
+
+/** Ink belongs to one slide: shown only over the picture of that slide. */
+function drawInk() {
+  const r = stage.getBoundingClientRect();
+  inkC.width = Math.round(r.width); inkC.height = Math.round(r.height);
+  const ctx = inkC.getContext('2d');
+  ctx.clearRect(0, 0, inkC.width, inkC.height);
+  if (!live.key || !frameKey.startsWith(live.key + '|')) return;
+  (live.ink || []).forEach(s => {
+    const p = s.p || [];
+    ctx.strokeStyle = s.c || '#e11d48'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.globalAlpha = s.hl ? 0.35 : 1;
+    for (let i = 1; i < p.length; i++) {
+      ctx.lineWidth = ((s.w || 3) * (0.5 + (p[i][2] || 0.5))) * inkC.width / 1000;
+      ctx.beginPath(); ctx.moveTo(p[i - 1][0] * inkC.width, p[i - 1][1] * inkC.height); ctx.lineTo(p[i][0] * inkC.width, p[i][1] * inkC.height); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+
+function showLaser(l) {
+  laserDot.hidden = !l;
+  if (l) { laserDot.style.left = l.x * 100 + '%'; laserDot.style.top = l.y * 100 + '%'; }
+}
+
+function handle(m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.t === 'part') {
+    let p = parts.get(m.id);
+    if (!p) { p = { n: m.n, got: 0, d: [] }; parts.set(m.id, p); }
+    if (p.d[m.i] === undefined) { p.d[m.i] = m.d; p.got++; }
+    if (p.got === p.n) {
+      parts.delete(m.id);
+      for (const k of parts.keys()) if (k < m.id) parts.delete(k); // older, unfinished messages
+      try { handle(JSON.parse(p.d.join(''))); } catch (e) { console.warn(e); }
+    }
+    return;
+  }
+  if (m.t === 'frame') {
+    const img = new Image();
+    img.onload = () => {
+      slide.src = img.src; frameKey = m.key || ''; aspect = m.aspect || aspect;
+      wait.hidden = true; stage.hidden = false; place();
+    };
+    img.src = 'data:image/jpeg;base64,' + m.data;
+  } else if (m.t === 'live') {
+    live = { key: m.key || '', ink: m.ink || [], black: !!m.black, laser: m.laser || null };
+    blackout.hidden = !live.black;
+    showLaser(live.laser);
+    drawInk();
+  } else if (m.t === 'laser') {
+    showLaser(m.laser || null);
+  }
+}
+
+window.addEventListener('resize', place);
+
+const context = cast.framework.CastReceiverContext.getInstance();
+context.addCustomMessageListener(NS, e => {
+  let d = e.data;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
+  handle(d);
+});
+const options = new cast.framework.CastReceiverOptions();
+options.customNamespaces = { [NS]: cast.framework.system.MessageType.JSON };
+options.disableIdleTimeout = true;
+options.skipPlayersLoad = true;
+options.statusText = 'Presenting';
+context.start(options);
+</script>
+</body>
+</html>
