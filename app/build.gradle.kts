@@ -145,9 +145,10 @@ dependencies {
   implementation(libs.kotlinx.coroutines.play.services)
   // Scanning the tablet's pairing QR code on a phone (Google's scanner: no camera permission needed)
   implementation(libs.play.services.code.scanner)
-  // Google Cast for presentation mode (the audience screen on a Chromecast or Google TV)
-  implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
-  implementation("androidx.mediarouter:mediarouter:1.9.1")
+  // Google Cast for presentation mode (the audience screen on a Chromecast or Google TV).
+  // Cast 23 / mediarouter 1.9 need compileSdk 37; these work with 36.
+  implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
+  implementation("androidx.mediarouter:mediarouter:1.8.1")
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   implementation(libs.readium.shared)
